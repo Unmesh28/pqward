@@ -13,8 +13,10 @@ mod forward;
 pub mod fuzzing;
 mod metrics;
 mod pin;
+mod progress;
 mod server;
 mod tls;
+mod tunnel;
 mod upstream;
 
 pub use admin::serve_admin;

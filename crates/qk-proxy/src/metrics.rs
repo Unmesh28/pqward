@@ -20,6 +20,7 @@ pub struct Metrics {
     rejected: AtomicU64,
     requests: AtomicU64,
     shed: AtomicU64,
+    tunnels: AtomicU64,
 }
 
 /// The numbers behind "how many clients would `require` turn away".
@@ -97,6 +98,18 @@ impl Metrics {
         self.requests.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn tunnel_opened(&self) {
+        self.tunnels.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn tunnel_closed(&self) {
+        let _ = self
+            .tunnels
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |open| {
+                Some(open.saturating_sub(1))
+            });
+    }
+
     /// A request answered 503 because the in-flight limit was reached.
     pub fn request_shed(&self) {
         self.shed.fetch_add(1, Ordering::Relaxed);
@@ -171,6 +184,16 @@ impl Metrics {
             out,
             "quantumkit_connections_active {}",
             self.active.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "# HELP quantumkit_tunnels_active Upgraded connections (WebSockets) currently open."
+        );
+        let _ = writeln!(out, "# TYPE quantumkit_tunnels_active gauge");
+        let _ = writeln!(
+            out,
+            "quantumkit_tunnels_active {}",
+            self.tunnels.load(Ordering::Relaxed)
         );
         let _ = writeln!(out, "# HELP quantumkit_connections_rejected_total Connections refused because the connection limit was reached.");
         let _ = writeln!(out, "# TYPE quantumkit_connections_rejected_total counter");

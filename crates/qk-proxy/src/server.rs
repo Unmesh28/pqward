@@ -2,12 +2,10 @@
 //! TLS handshake under the configured policy, and hands requests to the forwarder.
 
 use std::convert::Infallible;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hyper::service::service_fn;
@@ -15,7 +13,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use qk_core::{Group, TlsVersion};
 use rustls::{PeerIncompatible, ProtocolVersion};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -26,6 +24,7 @@ use crate::admin::serve_admin;
 use crate::config::{Mode, Policy, ProxyConfig};
 use crate::forward::Forwarder;
 use crate::metrics::Metrics;
+use crate::progress::{Progress, Watched};
 use crate::tls::{ListenerTls, TlsError};
 use crate::upstream;
 
@@ -108,6 +107,7 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     let addr = local(&listener, "clients", config.listen)?;
     let admin_addr = local(&admin_listener, "the admin port", config.admin_listen)?;
 
+    let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         tls: tls.map(|tls| RwLock::new(Arc::new(tls))),
         upstream_leg: RwLock::new(upstream::initial_leg(&config)),
@@ -119,6 +119,7 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
             limits: config.limits.clone(),
             metrics: metrics.clone(),
             in_flight: Arc::new(Semaphore::new(config.limits.max_in_flight)),
+            stop: stopped.clone(),
         },
         metrics: metrics.clone(),
         config,
@@ -127,7 +128,6 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     // Look at the upstream once before serving, so the first log line is accurate.
     observe_upstream(&shared).await;
 
-    let (stop, stopped) = watch::channel(false);
     let accepting = Arc::new(AtomicBool::new(true));
     let admin_task = tokio::spawn(serve_admin(
         admin_listener,
@@ -301,10 +301,13 @@ async fn accept_loop(
         let shared = shared.clone();
         let builder = builder.clone();
         let stop = stop.clone();
-        connections.spawn(async move {
-            serve(stream, client, shared, builder, stop).await;
-            drop(permit);
+        // Shared with any tunnel the connection turns into, so the slot stays
+        // taken until the last of them is gone.
+        let slot = Arc::new(Slot {
+            _open: OpenConnection::new(shared.metrics.clone()),
+            _permit: permit,
         });
+        connections.spawn(serve(stream, client, shared, builder, stop, slot));
     }
 
     // Each connection has been told to finish what it is doing. Give them the
@@ -315,6 +318,12 @@ async fn accept_loop(
     if tokio::time::timeout(grace, drained).await.is_err() {
         connections.shutdown().await;
     }
+}
+
+/// One connection's place under `max_connections`, and its count in the gauge.
+struct Slot {
+    _open: OpenConnection,
+    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 /// Counts a connection as open for exactly as long as this value lives.
@@ -336,8 +345,8 @@ impl Drop for OpenConnection {
 /// What a connection is doing, shared between its I/O, its requests and its timer.
 struct Activity {
     started: Instant,
-    /// Milliseconds since `started` at which a byte last moved in either direction.
-    last_byte: AtomicU64,
+    /// When a byte last moved in either direction.
+    bytes: Arc<Progress>,
     /// Milliseconds since `started` at which a request last finished.
     last_request: AtomicU64,
     /// Requests whose handler is running.
@@ -349,7 +358,7 @@ impl Activity {
     fn new() -> Self {
         Activity {
             started: Instant::now(),
-            last_byte: AtomicU64::new(0),
+            bytes: Progress::new(),
             last_request: AtomicU64::new(0),
             requests: AtomicUsize::new(0),
             request_seen: AtomicBool::new(false),
@@ -383,68 +392,17 @@ impl Drop for RunningRequest {
     }
 }
 
-/// A stream that notes every time bytes actually move through it.
-struct Watched<S> {
-    inner: S,
-    activity: Arc<Activity>,
-}
-
-impl<S> Watched<S> {
-    fn moved(&self) {
-        self.activity
-            .last_byte
-            .store(self.activity.now(), Ordering::Relaxed);
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buffer.filled().len();
-        let result = Pin::new(&mut self.inner).poll_read(cx, buffer);
-        if buffer.filled().len() > before {
-            self.moved();
-        }
-        result
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.inner).poll_write(cx, data);
-        if matches!(result, Poll::Ready(Ok(written)) if written > 0) {
-            self.moved();
-        }
-        result
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
 async fn serve(
     stream: TcpStream,
     client: SocketAddr,
     shared: Arc<Shared>,
     builder: auto::Builder<TokioExecutor>,
     stop: watch::Receiver<bool>,
+    slot: Arc<Slot>,
 ) {
-    let _open = OpenConnection::new(shared.metrics.clone());
     let Some(listener_tls) = &shared.tls else {
         // Outbound mode: the application speaks plain HTTP on loopback.
-        return serve_http(stream, client, shared.clone(), builder, stop).await;
+        return serve_http(stream, client, shared.clone(), builder, stop, slot).await;
     };
     // One snapshot of policy and settings for the whole handshake, so a reload in
     // the middle cannot pair one policy with another's configuration.
@@ -483,7 +441,7 @@ async fn serve(
         upstream = %*read(&shared.upstream_leg),
         "client connected"
     );
-    serve_http(tls, client, shared.clone(), builder, stop).await;
+    serve_http(tls, client, shared.clone(), builder, stop, slot).await;
 }
 
 /// Serve HTTP on an established stream, with the idle and no-progress limits.
@@ -493,6 +451,7 @@ async fn serve_http<S>(
     shared: Arc<Shared>,
     builder: auto::Builder<TokioExecutor>,
     mut stop: watch::Receiver<bool>,
+    slot: Arc<Slot>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -502,17 +461,20 @@ async fn serve_http<S>(
     let service = service_fn(move |request| {
         let running = RunningRequest::new(for_requests.clone());
         let shared = shared.clone();
+        let slot = slot.clone();
         async move {
-            let response = shared.forwarder.forward(request, client).await;
+            let response = shared.forwarder.forward(request, client, slot).await;
             drop(running);
             Ok::<_, Infallible>(response)
         }
     });
     let io = TokioIo::new(Watched {
         inner: stream,
-        activity: activity.clone(),
+        progress: activity.bytes.clone(),
     });
-    let connection = builder.serve_connection(io, service);
+    // With upgrades: once a request has switched protocols this future finishes
+    // and the tunnel carries on by itself, holding its share of `slot`.
+    let connection = builder.serve_connection_with_upgrades(io, service);
     tokio::pin!(connection);
 
     // A request in progress may wait for the upstream that long without a byte
@@ -537,7 +499,7 @@ async fn serve_http<S>(
                 }
                 // Nothing has moved for too long: a reader that stopped reading, an
                 // upstream that stopped sending, or a peer that went away.
-                if activity.since(&activity.last_byte) >= stall_limit {
+                if activity.bytes.quiet_for() >= stall_limit {
                     return;
                 }
                 // No request in progress for the idle limit: finish politely.

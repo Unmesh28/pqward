@@ -213,6 +213,9 @@ pub struct Limits {
     pub idle_timeout: Duration,
     /// Most requests being forwarded at once, across all connections.
     pub max_in_flight: usize,
+    /// How long an upgraded connection (a WebSocket) may carry no bytes in either
+    /// direction before it is closed.
+    pub tunnel_idle_timeout: Duration,
 }
 
 /// Ceilings on configurable limits. Above these a value is a typing mistake, and
@@ -233,6 +236,7 @@ impl Default for Limits {
             shutdown_grace: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(60),
             max_in_flight: 2048,
+            tunnel_idle_timeout: Duration::from_secs(300),
         }
     }
 }
@@ -320,6 +324,7 @@ pub struct LimitSettings {
     pub shutdown_grace_secs: Option<u64>,
     pub idle_timeout_secs: Option<u64>,
     pub max_in_flight_requests: Option<usize>,
+    pub tunnel_idle_timeout_secs: Option<u64>,
 }
 
 impl Settings {
@@ -392,6 +397,10 @@ impl Settings {
                     .limits
                     .max_in_flight_requests
                     .or(self.limits.max_in_flight_requests),
+                tunnel_idle_timeout_secs: over
+                    .limits
+                    .tunnel_idle_timeout_secs
+                    .or(self.limits.tunnel_idle_timeout_secs),
             },
         }
     }
@@ -530,6 +539,11 @@ impl Settings {
                 self.limits.max_in_flight_requests,
                 defaults.max_in_flight,
             )?,
+            tunnel_idle_timeout: seconds(
+                "tunnel_idle_timeout_secs",
+                self.limits.tunnel_idle_timeout_secs,
+                defaults.tunnel_idle_timeout,
+            )?,
         };
 
         Ok(ProxyConfig {
@@ -597,6 +611,7 @@ mod tests {
         assert_eq!(config.limits.shutdown_grace, Duration::from_secs(30));
         assert_eq!(config.limits.idle_timeout, Duration::from_secs(60));
         assert_eq!(config.limits.max_in_flight, 2048);
+        assert_eq!(config.limits.tunnel_idle_timeout, Duration::from_secs(300));
         assert_eq!(config.upstream_tls, UpstreamTls::default());
     }
 

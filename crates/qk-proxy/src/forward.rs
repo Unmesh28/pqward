@@ -5,11 +5,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http::header::{HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, COOKIE, HOST};
+use http::header::{HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, COOKIE, HOST, UPGRADE};
 use http::request::Parts;
 use http::{HeaderMap, Request, Response, StatusCode, Uri, Version};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use crate::body::{Holding, Tracked};
 use crate::config::{Limits, Mode, Scheme, Upstream};
 use crate::metrics::Metrics;
+use crate::tunnel;
 use crate::upstream::UpstreamClient;
 
 pub(crate) type BoxError = Box<dyn StdError + Send + Sync>;
@@ -45,14 +46,20 @@ pub(crate) struct Forwarder {
     pub(crate) metrics: Arc<Metrics>,
     /// One permit per request being forwarded, across all client connections.
     pub(crate) in_flight: Arc<Semaphore>,
+    /// Becomes true when the proxy is stopping; open tunnels close then.
+    pub(crate) stop: watch::Receiver<bool>,
 }
 
 impl Forwarder {
     /// Forward a request. Never fails: every problem becomes an HTTP error response.
-    pub(crate) async fn forward(
+    ///
+    /// `connection` is what keeps the client's connection slot. A tunnel takes a
+    /// share of it, so the slot stays taken for as long as the tunnel is open.
+    pub(crate) async fn forward<C: Send + Sync + 'static>(
         &self,
-        request: Request<Incoming>,
+        mut request: Request<Incoming>,
         client: SocketAddr,
+        connection: Arc<C>,
     ) -> Response<ProxyBody> {
         self.metrics.request();
 
@@ -75,9 +82,28 @@ impl Forwarder {
             return too_large();
         }
 
+        // A request to switch protocols (a WebSocket). Only HTTP/1.1 has upgrades.
+        let protocol = request
+            .headers()
+            .get(UPGRADE)
+            .filter(|_| {
+                request.version() == Version::HTTP_11
+                    && names_token(request.headers(), CONNECTION, "upgrade")
+            })
+            .cloned();
+        let client_upgrade = protocol.is_some().then(|| hyper::upgrade::on(&mut request));
+
         let (mut parts, body) = request.into_parts();
         if let Err(status) = prepare(&self.upstream, self.mode, &mut parts, client) {
             return error(status, "this request cannot be forwarded as it is written");
+        }
+        if let Some(protocol) = &protocol {
+            // These two are hop-by-hop and were removed; an upgrade is the one
+            // case where they are meant for the next hop too.
+            parts
+                .headers
+                .insert(CONNECTION, HeaderValue::from_static("upgrade"));
+            parts.headers.insert(UPGRADE, protocol.clone());
         }
 
         let limit = usize::try_from(self.limits.max_body_bytes).unwrap_or(usize::MAX);
@@ -132,7 +158,31 @@ impl Forwarder {
                 };
                 error(StatusCode::BAD_GATEWAY, message)
             }
-            Some(Ok(response)) => {
+            Some(Ok(mut response)) => {
+                if let (Some(client_upgrade), StatusCode::SWITCHING_PROTOCOLS) =
+                    (client_upgrade, response.status())
+                {
+                    let upstream_upgrade = hyper::upgrade::on(&mut response);
+                    let (mut parts, _) = response.into_parts();
+                    let accepted = parts.headers.get(UPGRADE).cloned();
+                    strip_hop_by_hop(&mut parts.headers);
+                    parts
+                        .headers
+                        .insert(CONNECTION, HeaderValue::from_static("upgrade"));
+                    if let Some(accepted) = accepted {
+                        parts.headers.insert(UPGRADE, accepted);
+                    }
+                    tokio::spawn(tunnel::run(
+                        client_upgrade,
+                        upstream_upgrade,
+                        self.limits.tunnel_idle_timeout,
+                        self.stop.clone(),
+                        self.metrics.clone(),
+                        (connection, permit),
+                    ));
+                    let empty = Empty::new().map_err(|never| match never {}).boxed();
+                    return Response::from_parts(parts, empty);
+                }
                 let (mut parts, body) = response.into_parts();
                 strip_hop_by_hop(&mut parts.headers);
                 let body = body.map_err(|error| Box::new(error) as BoxError).boxed();
@@ -220,6 +270,16 @@ pub(crate) fn prepare(
     parts.uri = uri;
     parts.version = Version::HTTP_11;
     Ok(())
+}
+
+/// True when the comma-separated header `name` lists `token`, in any letter case.
+fn names_token(headers: &HeaderMap, name: HeaderName, token: &str) -> bool {
+    headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|listed| listed.trim().eq_ignore_ascii_case(token))
 }
 
 /// Remove the fixed hop-by-hop headers and any header named in `Connection`.
