@@ -1,8 +1,11 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// The port scanned when a target does not name one.
-const DEFAULT_PORT: u16 = 443;
+use qk_core::Protocol;
+
+/// The ports scanned when a target does not name one.
+const DEFAULT_TLS_PORT: u16 = 443;
+const DEFAULT_SSH_PORT: u16 = 22;
 
 /// One TLS endpoint to scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +13,8 @@ pub struct Target {
     /// Host name or IP literal, without brackets.
     pub host: String,
     pub port: u16,
+    /// TLS unless the target was written `ssh://...`.
+    pub protocol: Protocol,
 }
 
 /// Why a target could not be understood. The text is shown to the user as is.
@@ -28,7 +33,8 @@ pub enum TargetError {
 }
 
 impl Target {
-    /// Parse a host name, `host:port`, IP literal or pasted `https://` URL.
+    /// Parse a host name, `host:port`, IP literal, pasted `https://` URL, or
+    /// `ssh://host[:port]` for an SSH server.
     pub fn parse(input: &str) -> Result<Target, TargetError> {
         let input = input.trim();
         // Error text is shown on a terminal: never echo control characters back.
@@ -42,8 +48,15 @@ impl Target {
         if lower.starts_with("http://") {
             return Err(TargetError::PlainHttp(shown));
         }
-        let had_scheme = lower.starts_with("https://");
-        let rest = if had_scheme {
+        let protocol = if lower.starts_with("ssh://") {
+            Protocol::Ssh
+        } else {
+            Protocol::Tls
+        };
+        let had_scheme = lower.starts_with("https://") || protocol == Protocol::Ssh;
+        let rest = if protocol == Protocol::Ssh {
+            &input["ssh://".len()..]
+        } else if had_scheme {
             &input["https://".len()..]
         } else if input.contains("://") {
             return Err(invalid());
@@ -61,19 +74,27 @@ impl Target {
 
         let (host, port) = split_host_port(authority).ok_or_else(invalid)?;
         let port = match port {
-            None => DEFAULT_PORT,
+            None if protocol == Protocol::Ssh => DEFAULT_SSH_PORT,
+            None => DEFAULT_TLS_PORT,
             Some(text) => match text.parse::<u16>() {
                 Ok(port) if port != 0 => port,
                 _ => return Err(invalid()),
             },
         };
         let host = normalize_host(host).ok_or_else(invalid)?;
-        Ok(Target { host, port })
+        Ok(Target {
+            host,
+            port,
+            protocol,
+        })
     }
 }
 
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.protocol == Protocol::Ssh {
+            f.write_str("ssh://")?;
+        }
         if self.host.contains(':') {
             write!(f, "[{}]:{}", self.host, self.port)
         } else {

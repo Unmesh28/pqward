@@ -60,6 +60,7 @@ async fn host_name_target_connects() {
     let target = Target {
         host: "localhost".into(),
         port: peer.addr.port(),
+        protocol: qk_core::Protocol::Tls,
     };
     let result = probe(&target, Offer::Default, &opts()).await;
     assert!(matches!(result, ProbeResult::Connected(_)));

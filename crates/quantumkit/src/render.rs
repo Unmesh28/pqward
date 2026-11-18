@@ -4,7 +4,8 @@
 use std::fmt::Write;
 
 use qk_core::{
-    GroupClass, Impersonation, Protection, ScanReport, TargetReport, TlsVersion, UnknownReason,
+    GroupClass, Impersonation, Protection, Protocol, ScanReport, TargetReport, TlsVersion,
+    UnknownReason,
 };
 
 /// Width of the label column, and of the status column that follows it.
@@ -39,6 +40,9 @@ pub fn render(report: &ScanReport) -> String {
 
 fn render_target(out: &mut String, target: &TargetReport) {
     let _ = writeln!(out, "{}", target.target);
+    if target.protocol == Protocol::Ssh {
+        return render_ssh(out, target);
+    }
 
     let (status, trailer) = match target.recorded_traffic {
         Protection::Protected => {
@@ -169,6 +173,86 @@ fn render_target(out: &mut String, target: &TargetReport) {
             out,
             "Server software",
             &format!("{} (inferred from Server header)", software.value),
+        );
+    }
+    if let Some(fix) = &target.fix {
+        plain_line(out, "Fix", fix);
+    }
+}
+
+/// An SSH server. The questions are the same; what can be observed differs: the
+/// server announces what it offers, and the client decides which one is used.
+fn render_ssh(out: &mut String, target: &TargetReport) {
+    match target.recorded_traffic {
+        Protection::Protected => {
+            let name = target
+                .pq_group
+                .as_ref()
+                .map_or("unnamed", |group| group.value.name.as_str());
+            status_line(
+                out,
+                "Recorded-traffic protection",
+                "YES",
+                &format!("post-quantum key exchange offered: {name} (observed)"),
+            );
+            plain_line(
+                out,
+                "Chosen by",
+                "the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default",
+            );
+            if target.classical_accepted == Some(true) {
+                plain_line(
+                    out,
+                    "Older clients",
+                    "still get classical key exchange (observed)",
+                );
+            }
+        }
+        Protection::NotProtected => status_line(
+            out,
+            "Recorded-traffic protection",
+            "NO",
+            "server offers no post-quantum key exchange (observed)",
+        ),
+        Protection::Unknown => {
+            let reason = match target.unknown_reason {
+                Some(UnknownReason::Unreachable)
+                    if target
+                        .detail
+                        .as_deref()
+                        .is_some_and(|detail| detail.contains("resolve")) =>
+                {
+                    "host name could not be resolved"
+                }
+                Some(UnknownReason::Unreachable) => "could not connect",
+                _ => target.detail.as_deref().unwrap_or("no SSH greeting"),
+            };
+            status_line(out, "Recorded-traffic protection", "UNKNOWN", reason);
+        }
+    }
+
+    if let Some(host_keys) = &target.ssh_host_keys {
+        status_line(
+            out,
+            "Future-impersonation safety",
+            "NOT YET",
+            &format!(
+                "host keys are classical: {} (observed)",
+                host_keys.value.join(", ")
+            ),
+        );
+        let _ = writeln!(
+            out,
+            "{:indent$}Nothing to do: no post-quantum host key type is standardized yet.",
+            "",
+            indent = 2 + LABEL_WIDTH + STATUS_WIDTH
+        );
+    }
+    if let Some(software) = &target.server_software {
+        plain_line(
+            out,
+            "Server software",
+            &format!("{} (inferred from the SSH banner)", software.value),
         );
     }
     if let Some(fix) = &target.fix {
@@ -501,5 +585,96 @@ Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
             ..protected()
         };
         assert!(!render(&report_with(vec![aes256])).contains("Symmetric cipher"));
+    }
+
+    fn ssh(kex: &[&str]) -> TargetReport {
+        let names: Vec<String> = kex.iter().map(|name| name.to_string()).collect();
+        let post_quantum: Option<String> = names
+            .iter()
+            .find(|name| name.contains("mlkem") || name.contains("sntrup"))
+            .cloned();
+        TargetReport {
+            protocol: qk_core::Protocol::Ssh,
+            recorded_traffic: if post_quantum.is_some() {
+                Protection::Protected
+            } else {
+                Protection::NotProtected
+            },
+            unknown_reason: None,
+            pq_group: post_quantum.clone().map(|name| {
+                Finding::observed(Group {
+                    name,
+                    iana_id: 0,
+                    class: qk_core::GroupClass::PostQuantumHybrid,
+                })
+            }),
+            classical_accepted: Some(true),
+            impersonation: Impersonation::NotYet,
+            server_software: Some(Finding::inferred("OpenSSH_10.0".to_string())),
+            ssh_kex: Some(Finding::observed(names)),
+            ssh_host_keys: Some(Finding::observed(vec![
+                "ssh-ed25519".to_string(),
+                "rsa-sha2-512".to_string(),
+            ])),
+            fix: post_quantum
+                .is_none()
+                .then(|| "Upgrade the SSH server.".to_string()),
+            ..TargetReport::unknown("ssh://git.example.com:22", UnknownReason::Unreachable, None)
+        }
+    }
+
+    #[test]
+    fn renders_a_protected_ssh_server() {
+        let out = render(&report_with(vec![ssh(&[
+            "mlkem768x25519-sha256",
+            "curve25519-sha256",
+        ])]));
+        assert_eq!(
+            out,
+            "\
+ssh://git.example.com:22
+  Recorded-traffic protection   YES       post-quantum key exchange offered: mlkem768x25519-sha256 (observed)
+  Chosen by                     the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default
+  Older clients                 still get classical key exchange (observed)
+  Future-impersonation safety   NOT YET   host keys are classical: ssh-ed25519, rsa-sha2-512 (observed)
+                                          Nothing to do: no post-quantum host key type is standardized yet.
+  Server software               OpenSSH_10.0 (inferred from the SSH banner)
+
+Scanned 1 target: 1 protected, 0 not protected, 0 could not be assessed
+"
+        );
+    }
+
+    #[test]
+    fn renders_an_unprotected_ssh_server() {
+        let out = render(&report_with(vec![ssh(&["curve25519-sha256"])]));
+        assert!(
+            out.contains("NO        server offers no post-quantum key exchange (observed)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  Fix                           Upgrade the SSH server.\n"),
+            "{out}"
+        );
+        assert!(!out.contains("Chosen by"), "{out}");
+        assert!(!out.contains("certificate"), "{out}");
+    }
+
+    #[test]
+    fn renders_an_ssh_port_that_could_not_be_assessed() {
+        let report = TargetReport {
+            protocol: qk_core::Protocol::Ssh,
+            ..TargetReport::unknown(
+                "ssh://old.example.com:22",
+                UnknownReason::HandshakeFailed,
+                Some("No SSH service answered on this port".to_string()),
+            )
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(
+            out.contains("UNKNOWN   No SSH service answered on this port\n"),
+            "{out}"
+        );
+        assert!(!out.contains("certificate"), "{out}");
     }
 }

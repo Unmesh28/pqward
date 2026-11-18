@@ -37,6 +37,7 @@ async fn handshake(policy: Policy, offer: Offer) -> ProbeResult {
     let target = Target {
         host: "127.0.0.1".into(),
         port: addr.port(),
+        protocol: qk_core::Protocol::Tls,
     };
     let opts = ProbeOptions {
         timeout: Duration::from_secs(2),

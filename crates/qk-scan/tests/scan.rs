@@ -16,6 +16,7 @@ fn t(peer: &Peer) -> Target {
     Target {
         host: "127.0.0.1".into(),
         port: peer.addr.port(),
+        protocol: qk_core::Protocol::Tls,
     }
 }
 
@@ -93,6 +94,7 @@ async fn unreachable_target_makes_one_connection_attempt_round() {
     let target = Target {
         host: "127.0.0.1".into(),
         port,
+        protocol: qk_core::Protocol::Tls,
     };
     let report = scan_target(&target, &opts()).await;
     assert_eq!(report.unknown_reason, Some(UnknownReason::Unreachable));

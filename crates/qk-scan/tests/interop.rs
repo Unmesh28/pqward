@@ -12,6 +12,7 @@ async fn scan(port: u16) -> TargetReport {
     let target = Target {
         host: "127.0.0.1".into(),
         port,
+        protocol: qk_core::Protocol::Tls,
     };
     let options = ScanOptions {
         timeout: Duration::from_secs(5),

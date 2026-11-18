@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::{CertInfo, Group, TlsVersion};
+use crate::{CertInfo, Group, Protocol, TlsVersion};
 
 /// Version of the JSON report format.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -85,6 +85,7 @@ pub enum Impersonation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TargetReport {
     pub target: String,
+    pub protocol: Protocol,
     /// The one address all three probes were made to. A host name with several
     /// addresses is assessed at this one only.
     pub address: Option<String>,
@@ -104,6 +105,11 @@ pub struct TargetReport {
     pub certificate: Option<Finding<CertInfo>>,
     pub certificate_error: Option<String>,
     pub server_software: Option<Finding<String>>,
+    /// SSH only: every key exchange the server offers. In SSH the client's order
+    /// of preference decides which one is used.
+    pub ssh_kex: Option<Finding<Vec<String>>>,
+    /// SSH only: the host key types the server offers.
+    pub ssh_host_keys: Option<Finding<Vec<String>>>,
     pub fix: Option<String>,
 }
 
@@ -116,6 +122,7 @@ impl TargetReport {
     ) -> Self {
         TargetReport {
             target: target.into(),
+            protocol: Protocol::Tls,
             address: None,
             recorded_traffic: Protection::Unknown,
             unknown_reason: Some(reason),
@@ -129,6 +136,8 @@ impl TargetReport {
             certificate: None,
             certificate_error: None,
             server_software: None,
+            ssh_kex: None,
+            ssh_host_keys: None,
             fix: None,
         }
     }

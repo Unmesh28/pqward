@@ -69,6 +69,15 @@ impl Group {
     }
 }
 
+/// The protocol a scanned endpoint speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    #[default]
+    Tls,
+    Ssh,
+}
+
 /// TLS protocol versions QuantumKit can speak.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TlsVersion {

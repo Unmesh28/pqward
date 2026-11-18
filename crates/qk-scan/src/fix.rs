@@ -1,7 +1,7 @@
 //! What to do about a finding. The wording is part of the product: it is read by
 //! people who are not cryptographers, and it must not promise more than was observed.
 
-use qk_core::{Protection, TargetReport, TlsVersion, UnknownReason};
+use qk_core::{Protection, Protocol, TargetReport, TlsVersion, UnknownReason};
 
 const NGINX: &str =
     "Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.";
@@ -13,10 +13,15 @@ const HELLO_DROPPED: &str = "A post-quantum handshake to this server gets no rep
 const HELLO_ABORTED: &str = "The connection was closed without a TLS reply when only post-quantum key exchange was offered, while a classical handshake succeeds. Either this server does not support post-quantum key exchange and closes instead of refusing, or a firewall or load balancer in front of it rejects large TLS hello messages. Check the server's TLS library version first, then the devices in front of it.";
 const PREFERS_CLASSICAL: &str = "This server supports post-quantum key exchange but prefers a classical one. Put X25519MLKEM768, the group browsers offer, first in its key-exchange group list.";
 const INCONSISTENT: &str = "Scan again. If the answer keeps changing, the servers behind this name are not all configured the same way.";
+const SSH_UPGRADE: &str = "Upgrade the SSH server to OpenSSH 9.0 or later; post-quantum key exchange is then on by default (ML-KEM from 9.9). If it is already that new, check that KexAlgorithms in sshd_config does not leave it out.";
 const TOO_OLD: &str = "This server only speaks TLS 1.1 or older, which is too old to assess. Upgrade it to TLS 1.3 first.";
 
 /// The fix for a report, if there is something the operator can do.
 pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
+    if report.protocol == Protocol::Ssh {
+        return (report.recorded_traffic == Protection::NotProtected)
+            .then(|| SSH_UPGRADE.to_string());
+    }
     match (report.recorded_traffic, report.unknown_reason) {
         (Protection::NotProtected, _) if report.pq_group.is_some() => {
             Some(PREFERS_CLASSICAL.to_string())

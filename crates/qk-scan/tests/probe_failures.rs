@@ -15,6 +15,7 @@ async fn run(spec: Spec, offer: Offer) -> ProbeResult {
     let target = Target {
         host: "127.0.0.1".into(),
         port: peer.addr.port(),
+        protocol: qk_core::Protocol::Tls,
     };
     probe(&target, offer, &opts()).await
 }
@@ -105,6 +106,7 @@ async fn closed_port_is_unreachable() {
     let target = Target {
         host: "127.0.0.1".into(),
         port,
+        protocol: qk_core::Protocol::Tls,
     };
     let result = probe(&target, Offer::Default, &opts()).await;
     assert!(
@@ -118,6 +120,7 @@ async fn unresolvable_host_is_unreachable() {
     let target = Target {
         host: "no-such-host.invalid".into(),
         port: 443,
+        protocol: qk_core::Protocol::Tls,
     };
     let result = probe(&target, Offer::Default, &opts()).await;
     assert!(

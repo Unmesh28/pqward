@@ -38,6 +38,9 @@ pub async fn scan_target(target: &Target, opts: &ScanOptions) -> TargetReport {
         ..plain.clone()
     };
 
+    if target.protocol == qk_core::Protocol::Ssh {
+        return scan_ssh(target, opts).await;
+    }
     // Resolve once and make all three handshakes to one address. A name with
     // several addresses could otherwise answer each probe from a different server.
     let addresses = match resolve(target, opts.timeout).await {
@@ -63,6 +66,23 @@ pub async fn scan_target(target: &Target, opts: &ScanOptions) -> TargetReport {
 
     let mut report = assess(target, &pq, &default, &classical);
     report.address = Some(address.to_string());
+    report
+}
+
+/// Scan an SSH server: read the key exchanges it offers, and nothing more.
+async fn scan_ssh(target: &Target, opts: &ScanOptions) -> TargetReport {
+    let addresses = match resolve(target, opts.timeout).await {
+        Ok(addresses) => addresses,
+        Err(crate::probe::ConnectFailure::Unreachable(detail)) => {
+            return crate::ssh::assess(target, crate::ssh::Outcome::Unreachable(detail))
+        }
+        Err(crate::probe::ConnectFailure::TimedOut) => {
+            return crate::ssh::assess(target, crate::ssh::Outcome::ConnectTimedOut)
+        }
+    };
+    let (outcome, address) = crate::ssh::probe(&addresses, opts.timeout).await;
+    let mut report = crate::ssh::assess(target, outcome);
+    report.address = address.map(|address| address.to_string());
     report
 }
 
@@ -94,8 +114,9 @@ pub async fn scan_targets(targets: &[Target], opts: &ScanOptions) -> ScanReport 
         .zip(targets)
         .map(|(report, target)| {
             // A missing report means the task for that target failed internally.
-            report.unwrap_or_else(|| {
-                TargetReport::unknown(
+            report.unwrap_or_else(|| TargetReport {
+                protocol: target.protocol,
+                ..TargetReport::unknown(
                     target.to_string(),
                     UnknownReason::HandshakeFailed,
                     Some("internal error while scanning this target".to_string()),

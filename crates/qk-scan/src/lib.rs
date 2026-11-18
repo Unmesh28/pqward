@@ -6,12 +6,14 @@ mod fix;
 mod http;
 mod probe;
 mod scan;
+mod ssh;
 mod target;
 mod verifier;
 
 pub use assess::assess;
 pub use cert::inspect;
 pub use probe::{probe, Connected, Offer, ProbeOptions, ProbeResult, Stage};
+pub use qk_core::Protocol;
 pub use scan::{scan_target, scan_targets, ScanOptions};
 pub use target::{parse_list, Target, TargetError};
 
@@ -21,6 +23,11 @@ pub mod fuzzing {
     /// The `Server` header parser, as applied to an untrusted HTTP response head.
     pub fn server_header(response_head: &[u8]) -> Option<String> {
         crate::http::parse_server_header(response_head)
+    }
+
+    /// The SSH KEXINIT parser, as applied to a payload from an untrusted server.
+    pub fn ssh_kexinit(payload: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
+        crate::ssh::parse_kexinit(payload)
     }
 
     /// The chain check, with the input as the leaf and as its only intermediate.

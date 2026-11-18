@@ -202,6 +202,7 @@ async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
     let target = Target {
         host: config.upstream.host.clone(),
         port: config.upstream.port,
+        protocol: qk_core::Protocol::Tls,
     };
     let options = ProbeOptions {
         timeout: CHECK_TIMEOUT,
@@ -264,6 +265,7 @@ async fn check_listener(config: &ProxyConfig, report: &mut Report) -> Option<Str
     let target = Target {
         host: ip.to_string(),
         port: address.port(),
+        protocol: qk_core::Protocol::Tls,
     };
     // No classical-only connection: the proxy would count it as a classical
     // client, and a later run would then advise against `require` because of it.

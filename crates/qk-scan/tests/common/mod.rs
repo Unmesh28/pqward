@@ -16,6 +16,7 @@ pub fn target(peer: &Peer) -> Target {
     Target {
         host: "127.0.0.1".into(),
         port: peer.addr.port(),
+        protocol: qk_core::Protocol::Tls,
     }
 }
 

@@ -140,6 +140,7 @@ pub fn assess(
 
     let mut report = TargetReport {
         target: target.to_string(),
+        protocol: qk_core::Protocol::Tls,
         address: None,
         recorded_traffic,
         unknown_reason,
@@ -165,6 +166,8 @@ pub fn assess(
             .as_ref()
             .and_then(|connected| connected.server_header.clone())
             .map(Finding::inferred),
+        ssh_kex: None,
+        ssh_host_keys: None,
         fix: None,
     };
     report.fix = fix_for(&report);
@@ -233,6 +236,7 @@ mod tests {
         Target {
             host: "a.example".into(),
             port: 443,
+            protocol: qk_core::Protocol::Tls,
         }
     }
 
