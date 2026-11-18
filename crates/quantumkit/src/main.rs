@@ -111,6 +111,7 @@ async fn scan(args: ScanArgs) -> ExitCode {
     let options = ScanOptions {
         timeout: Duration::from_secs(args.timeout),
         concurrency: usize::try_from(args.concurrency).unwrap_or(usize::MAX),
+        probe_classical: true,
     };
     let report = scan_targets(&targets, &options).await;
 

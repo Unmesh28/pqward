@@ -26,6 +26,9 @@ pub async fn proxy(flags: ProxyFlags) -> ExitCode {
         warnings.extend(key_file_warnings(key));
     }
 
+    // Logging is ready before the first connection can arrive: every connection,
+    // classical ones above all, must leave a log line.
+    logging::init_json();
     let running = match start(config.clone()).await {
         Ok(running) => running,
         Err(error) => {
@@ -34,7 +37,6 @@ pub async fn proxy(flags: ProxyFlags) -> ExitCode {
         }
     };
 
-    logging::init_json();
     for warning in &warnings {
         tracing::warn!(event = "warning", "{warning}");
     }

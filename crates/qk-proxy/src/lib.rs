@@ -5,8 +5,11 @@
 //! and proxy to upstream, are separate connections and are reported separately.
 
 mod admin;
+mod body;
 mod config;
 mod forward;
+#[doc(hidden)]
+pub mod fuzzing;
 mod metrics;
 mod pin;
 mod server;

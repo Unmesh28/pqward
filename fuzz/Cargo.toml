@@ -51,3 +51,10 @@ path = "fuzz_targets/metrics_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "forward_path"
+path = "fuzz_targets/forward_path.rs"
+test = false
+doc = false
+bench = false

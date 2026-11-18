@@ -168,7 +168,18 @@ pub struct Limits {
     pub max_header_bytes: usize,
     pub max_body_bytes: u64,
     pub shutdown_grace: Duration,
+    /// How long a connection may sit with no request in progress, and how long a
+    /// request in progress may go without a single byte moving, before it is closed.
+    pub idle_timeout: Duration,
+    /// Most requests being forwarded at once, across all connections.
+    pub max_in_flight: usize,
 }
+
+/// Ceilings on configurable limits. Above these a value is a typing mistake, and
+/// some of them would overflow the timers and counters they feed.
+const MAX_SECONDS: u64 = 24 * 60 * 60;
+const MAX_COUNT: usize = 1_000_000;
+const MAX_HEADER_BYTES: usize = 1024 * 1024;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -180,6 +191,8 @@ impl Default for Limits {
             max_header_bytes: 64 * 1024,
             max_body_bytes: 100 * 1024 * 1024,
             shutdown_grace: Duration::from_secs(30),
+            idle_timeout: Duration::from_secs(60),
+            max_in_flight: 2048,
         }
     }
 }
@@ -263,6 +276,8 @@ pub struct LimitSettings {
     pub max_header_bytes: Option<usize>,
     pub max_body_bytes: Option<u64>,
     pub shutdown_grace_secs: Option<u64>,
+    pub idle_timeout_secs: Option<u64>,
+    pub max_in_flight_requests: Option<usize>,
 }
 
 impl Settings {
@@ -326,6 +341,14 @@ impl Settings {
                     .limits
                     .shutdown_grace_secs
                     .or(self.limits.shutdown_grace_secs),
+                idle_timeout_secs: over
+                    .limits
+                    .idle_timeout_secs
+                    .or(self.limits.idle_timeout_secs),
+                max_in_flight_requests: over
+                    .limits
+                    .max_in_flight_requests
+                    .or(self.limits.max_in_flight_requests),
             },
         }
     }
@@ -364,18 +387,35 @@ impl Settings {
             ));
         }
 
+        if self.upstream_tls.ca.is_some() && pin.is_some() {
+            return Err(invalid(
+                "upstream_tls: give `ca` or `pin`, not both; a pin trusts one key and ignores every authority",
+            ));
+        }
+
         let defaults = Limits::default();
         let seconds = |name: &str, value: Option<u64>, default: Duration| match value {
             None => Ok(default),
             Some(0) => Err(invalid(format!("limits.{name} must be greater than zero"))),
+            Some(seconds) if seconds > MAX_SECONDS => Err(invalid(format!(
+                "limits.{name} must be at most {MAX_SECONDS} (one day)"
+            ))),
             Some(seconds) => Ok(Duration::from_secs(seconds)),
         };
+        let count = |name: &str, value: Option<usize>, default: usize| match value {
+            None => Ok(default),
+            Some(0) => Err(invalid(format!("limits.{name} must be greater than zero"))),
+            Some(count) if count > MAX_COUNT => Err(invalid(format!(
+                "limits.{name} must be at most {MAX_COUNT}"
+            ))),
+            Some(count) => Ok(count),
+        };
         let limits = Limits {
-            max_connections: match self.limits.max_connections {
-                None => defaults.max_connections,
-                Some(0) => return Err(invalid("limits.max_connections must be greater than zero")),
-                Some(count) => count,
-            },
+            max_connections: count(
+                "max_connections",
+                self.limits.max_connections,
+                defaults.max_connections,
+            )?,
             handshake_timeout: seconds(
                 "handshake_timeout_secs",
                 self.limits.handshake_timeout_secs,
@@ -393,8 +433,10 @@ impl Settings {
             )?,
             max_header_bytes: match self.limits.max_header_bytes {
                 None => defaults.max_header_bytes,
-                Some(bytes) if bytes < 1024 => {
-                    return Err(invalid("limits.max_header_bytes must be at least 1024"))
+                Some(bytes) if !(1024..=MAX_HEADER_BYTES).contains(&bytes) => {
+                    return Err(invalid(format!(
+                        "limits.max_header_bytes must be between 1024 and {MAX_HEADER_BYTES}"
+                    )))
                 }
                 Some(bytes) => bytes,
             },
@@ -407,6 +449,16 @@ impl Settings {
                 "shutdown_grace_secs",
                 self.limits.shutdown_grace_secs,
                 defaults.shutdown_grace,
+            )?,
+            idle_timeout: seconds(
+                "idle_timeout_secs",
+                self.limits.idle_timeout_secs,
+                defaults.idle_timeout,
+            )?,
+            max_in_flight: count(
+                "max_in_flight_requests",
+                self.limits.max_in_flight_requests,
+                defaults.max_in_flight,
             )?,
         };
 
@@ -474,6 +526,8 @@ mod tests {
         assert_eq!(config.limits.max_header_bytes, 64 * 1024);
         assert_eq!(config.limits.max_body_bytes, 100 * 1024 * 1024);
         assert_eq!(config.limits.shutdown_grace, Duration::from_secs(30));
+        assert_eq!(config.limits.idle_timeout, Duration::from_secs(60));
+        assert_eq!(config.limits.max_in_flight, 2048);
         assert_eq!(config.upstream_tls, UpstreamTls::default());
     }
 
@@ -490,7 +544,6 @@ mod tests {
             admin_listen = "0.0.0.0:9091"
 
             [upstream_tls]
-            ca = "ca.pem"
             pin = "sha256:AAAAaaaa00000000111111112222222233333333444444445555555566666666"
 
             [limits]
@@ -501,6 +554,8 @@ mod tests {
             max_header_bytes = 4096
             max_body_bytes = 5
             shutdown_grace_secs = 6
+            idle_timeout_secs = 8
+            max_in_flight_requests = 9
             "#,
         )
         .unwrap();
@@ -517,7 +572,7 @@ mod tests {
         assert_eq!(config.upstream.host, "app.internal");
         assert_eq!(config.upstream.port, 8443);
         assert_eq!(config.admin_listen, "0.0.0.0:9091".parse().unwrap());
-        assert_eq!(config.upstream_tls.ca, Some(PathBuf::from("ca.pem")));
+        assert_eq!(config.upstream_tls.ca, None);
         assert_eq!(
             config.upstream_tls.pin.as_deref(),
             Some("sha256:aaaaaaaa00000000111111112222222233333333444444445555555566666666")
@@ -529,6 +584,40 @@ mod tests {
         assert_eq!(config.limits.max_header_bytes, 4096);
         assert_eq!(config.limits.max_body_bytes, 5);
         assert_eq!(config.limits.shutdown_grace, Duration::from_secs(6));
+        assert_eq!(config.limits.idle_timeout, Duration::from_secs(8));
+        assert_eq!(config.limits.max_in_flight, 9);
+    }
+
+    #[test]
+    fn a_private_authority_is_read() {
+        let config = ProxyConfig::from_toml(
+            "version = 1\nupstream = \"https://app.internal\"\ndev_cert = true\n[upstream_tls]\nca = \"ca.pem\"",
+        )
+        .unwrap();
+        assert_eq!(config.upstream_tls.ca, Some(PathBuf::from("ca.pem")));
+    }
+
+    #[test]
+    fn a_pin_and_an_authority_together_are_refused() {
+        let text = "version = 1\nupstream = \"https://app.internal\"\ndev_cert = true\n[upstream_tls]\nca = \"ca.pem\"\npin = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"";
+        let message = error(text);
+        assert!(
+            message.contains("upstream_tls") && message.contains("not both"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn limits_have_ceilings() {
+        let with = |extra: &str| format!("{MINIMAL}\n[limits]\n{extra}");
+        assert!(error(&with("max_connections = 9223372036854775807")).contains("max_connections"));
+        assert!(error(&with("max_in_flight_requests = 0")).contains("max_in_flight_requests"));
+        assert!(
+            error(&with("max_in_flight_requests = 99999999")).contains("max_in_flight_requests")
+        );
+        assert!(error(&with("idle_timeout_secs = 0")).contains("idle_timeout_secs"));
+        assert!(error(&with("upstream_timeout_secs = 999999")).contains("upstream_timeout_secs"));
+        assert!(error(&with("max_header_bytes = 99999999")).contains("max_header_bytes"));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use rustls::{ClientConfig, ProtocolVersion, RootCertStore};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use crate::body::Tracked;
 use crate::config::{ProxyConfig, Scheme, UpstreamTls};
 use crate::pin;
 use crate::tls::{CLASSICAL, POST_QUANTUM};
@@ -29,7 +30,7 @@ use crate::tls::{CLASSICAL, POST_QUANTUM};
 /// How long an idle upstream connection is kept for reuse.
 const POOL_IDLE: Duration = Duration::from_secs(30);
 
-pub(crate) type UpstreamClient = Client<HttpsConnector<HttpConnector>, Limited<Incoming>>;
+pub(crate) type UpstreamClient = Client<HttpsConnector<HttpConnector>, Tracked<Limited<Incoming>>>;
 
 /// TLS settings for an `https` upstream: post-quantum key exchange first, classical
 /// allowed, certificate verified against the configured trust.

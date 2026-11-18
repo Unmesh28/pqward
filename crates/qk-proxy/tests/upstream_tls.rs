@@ -118,3 +118,15 @@ fn a_pin_is_none_for_garbage() {
     assert_eq!(spki_pin(&[]), None);
     assert_eq!(spki_pin(&[0x30, 0x03, 0x01, 0x01, 0xff]), None);
 }
+
+#[tokio::test]
+async fn the_leg_stops_saying_verified_when_the_upstream_stops_answering() {
+    let (pki, peer) = (pki(), spawn(Spec::default()).await);
+    let pin = spki_pin(&peer.cert_der).unwrap();
+    let proxy = proxy_to(&peer, &pki, |cfg| cfg.upstream_tls.pin = Some(pin)).await;
+    assert_eq!(proxy.upstream_leg(), "TLS 1.3, X25519MLKEM768, pinned");
+
+    drop(peer);
+    proxy.refresh_upstream_leg().await;
+    assert_eq!(proxy.upstream_leg(), "TLS, not yet observed");
+}

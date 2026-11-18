@@ -18,6 +18,7 @@ pub struct Metrics {
     active: AtomicU64,
     rejected: AtomicU64,
     requests: AtomicU64,
+    shed: AtomicU64,
 }
 
 /// The numbers behind "how many clients would `require` turn away".
@@ -80,6 +81,11 @@ impl Metrics {
 
     pub fn request(&self) {
         self.requests.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A request answered 503 because the in-flight limit was reached.
+    pub fn request_shed(&self) {
+        self.shed.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -152,6 +158,13 @@ impl Metrics {
             out,
             "quantumkit_requests_total {}",
             self.requests.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(out, "# HELP quantumkit_requests_shed_total Requests answered 503 because the in-flight limit was reached.");
+        let _ = writeln!(out, "# TYPE quantumkit_requests_shed_total counter");
+        let _ = writeln!(
+            out,
+            "quantumkit_requests_shed_total {}",
+            self.shed.load(Ordering::Relaxed)
         );
         out
     }

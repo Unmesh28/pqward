@@ -60,6 +60,8 @@ pub enum ProbeResult {
         detail: String,
     },
     TlsTooOld,
+    /// The probe was deliberately not made.
+    Skipped,
     TimedOut {
         during: Stage,
     },

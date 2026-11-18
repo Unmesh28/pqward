@@ -8,6 +8,7 @@ fn opts() -> ScanOptions {
     ScanOptions {
         timeout: Duration::from_millis(700),
         concurrency: 8,
+        probe_classical: true,
     }
 }
 
@@ -163,4 +164,16 @@ async fn hybrid_only_server_is_protected() {
     let report = scan_target(&t(&peer), &opts()).await;
     assert_eq!(report.recorded_traffic, Protection::Protected);
     assert_eq!(report.classical_accepted, Some(false));
+}
+
+#[tokio::test]
+async fn the_classical_probe_can_be_left_out() {
+    let peer = spawn(Spec::default()).await;
+    let options = ScanOptions {
+        probe_classical: false,
+        ..opts()
+    };
+    let report = scan_target(&t(&peer), &options).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected);
+    assert_eq!(report.classical_accepted, None);
 }

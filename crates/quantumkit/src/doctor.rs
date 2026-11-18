@@ -104,9 +104,10 @@ async fn run_checks(flags: &ProxyFlags, report: &mut Report) -> Option<String> {
 
     check_certificate(&config, report);
     check_upstream(&config, report).await;
-    let scan_block = check_listener(&config, report).await;
+    // Counters are read before the listener is scanned, so the report describes
+    // real clients and not this command's own connections.
     check_traffic(&config, report);
-    scan_block
+    check_listener(&config, report).await
 }
 
 fn check_certificate(config: &ProxyConfig, report: &mut Report) {
@@ -215,7 +216,7 @@ async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
             "upstream {url} did not complete a TLS handshake: {detail}. If it is a plain HTTP service, use http:// instead. An upstream limited to RSA key exchange or CBC cipher suites cannot be reached over TLS"
         ),
         ProbeResult::Unreachable { detail } => format!("upstream {url} is not reachable: {detail}"),
-        ProbeResult::TimedOut { .. } => {
+        ProbeResult::TimedOut { .. } | ProbeResult::Skipped => {
             format!("upstream {url} is not reachable: no answer in time")
         }
     };
@@ -234,9 +235,12 @@ async fn check_listener(config: &ProxyConfig, report: &mut Report) -> Option<Str
         host: ip.to_string(),
         port: address.port(),
     };
+    // No classical-only connection: the proxy would count it as a classical
+    // client, and a later run would then advise against `require` because of it.
     let options = ScanOptions {
         timeout: CHECK_TIMEOUT,
         concurrency: 1,
+        probe_classical: false,
     };
     let scan = scan_target(&target, &options).await;
     if scan.unknown_reason == Some(UnknownReason::Unreachable) {

@@ -4,6 +4,7 @@
 
 mod support;
 
+use qk_scan::{probe, Offer, ProbeOptions, ProbeResult};
 use qk_testpeer::{spawn, Spec};
 use support::{quantumkit, temp_file, upstream, Proxy};
 
@@ -144,4 +145,55 @@ fn an_unreachable_upstream_fails() {
         out.contains("FAIL  upstream http://127.0.0.1:1 is not reachable"),
         "{out}"
     );
+}
+
+#[test]
+fn doctor_does_not_count_its_own_checks_as_classical_clients() {
+    let upstream = upstream();
+    let to = format!("http://{upstream}");
+    let proxy = Proxy::start(&[
+        "--dev-cert",
+        "--listen",
+        "127.0.0.1:0",
+        "--admin-listen",
+        "127.0.0.1:0",
+        "--to",
+        &to,
+    ]);
+
+    // A hundred clients, all with post-quantum key exchange.
+    let target = proxy.target();
+    let options = ProbeOptions {
+        timeout: std::time::Duration::from_secs(3),
+        fetch_server_header: false,
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for _ in 0..100 {
+            let result = probe(&target, Offer::PostQuantumOnly, &options).await;
+            assert!(matches!(result, ProbeResult::Connected(_)), "{result:?}");
+        }
+    });
+
+    let args = [
+        "doctor",
+        "--dev-cert",
+        "--listen",
+        &proxy.listen,
+        "--admin-listen",
+        &proxy.admin,
+        "--to",
+        &to,
+    ];
+    // Twice: the first run must not spoil the second.
+    for _ in 0..2 {
+        let output = quantumkit(&args);
+        let out = text(&output);
+        assert_eq!(output.status.code(), Some(0), "{out}");
+        assert!(out.contains("0 with classical key exchange"), "{out}");
+        assert!(
+            out.contains("`require` would have turned nobody away so far"),
+            "{out}"
+        );
+        assert!(!out.contains("would turn away"), "{out}");
+    }
 }

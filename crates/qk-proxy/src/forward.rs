@@ -5,12 +5,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http::header::{HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, HOST};
+use http::header::{HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, COOKIE, HOST};
+use http::request::Parts;
 use http::{HeaderMap, Request, Response, StatusCode, Uri, Version};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
+use tokio::sync::{watch, Semaphore};
+use tokio::time::Instant;
 
+use crate::body::{Holding, Tracked};
 use crate::config::{Limits, Scheme, Upstream};
 use crate::metrics::Metrics;
 use crate::upstream::UpstreamClient;
@@ -36,6 +40,8 @@ pub(crate) struct Forwarder {
     pub(crate) upstream: Upstream,
     pub(crate) limits: Limits,
     pub(crate) metrics: Arc<Metrics>,
+    /// One permit per request being forwarded, across all client connections.
+    pub(crate) in_flight: Arc<Semaphore>,
 }
 
 impl Forwarder {
@@ -47,63 +53,60 @@ impl Forwarder {
     ) -> Response<ProxyBody> {
         self.metrics.request();
 
+        // One client connection can carry many requests at once over HTTP/2. This
+        // bounds how many reach the application, whatever the connection count.
+        let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+            self.metrics.request_shed();
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this proxy is forwarding as many requests as it is set to allow; try again",
+            );
+        };
+
         let declared_length = request
             .headers()
             .get(CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok());
         if declared_length.is_some_and(|length| length > self.limits.max_body_bytes) {
-            return error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "the request body is larger than this proxy accepts",
-            );
+            return too_large();
         }
 
         let (mut parts, body) = request.into_parts();
-        let original_host = parts
-            .headers
-            .get(HOST)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-            .or_else(|| parts.uri.authority().map(|a| a.as_str().to_string()));
-
-        let path = parts.uri.path_and_query().map_or("/", |path| path.as_str());
-        let scheme = match self.upstream.scheme {
-            Scheme::Http => "http",
-            Scheme::Https => "https",
-        };
-        let target = format!("{scheme}://{}{path}", self.upstream.authority());
-        let Ok(uri) = target.parse::<Uri>() else {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "the request path could not be forwarded",
-            );
-        };
-
-        strip_hop_by_hop(&mut parts.headers);
-        set_forwarding_headers(&mut parts.headers, client, original_host.as_deref());
-        parts.uri = uri;
-        parts.version = Version::HTTP_11;
+        if let Err(status) = prepare(&self.upstream, &mut parts, client) {
+            return error(status, "this request cannot be forwarded as it is written");
+        }
 
         let limit = usize::try_from(self.limits.max_body_bytes).unwrap_or(usize::MAX);
-        let outgoing = Request::from_parts(parts, Limited::new(body, limit));
+        let (body, mut body_sent) = Tracked::new(Limited::new(body, limit));
+        let response = self.client.request(Request::from_parts(parts, body));
+        tokio::pin!(response);
 
-        let answer =
-            tokio::time::timeout(self.limits.upstream_timeout, self.client.request(outgoing)).await;
+        // The upstream's time to answer starts once the whole request has been
+        // sent, so a slow upload that is still moving is not cut off. A stalled
+        // upload is ended by the connection's own no-progress limit.
+        let mut deadline = None;
+        let answer = loop {
+            tokio::select! {
+                result = &mut response => break Some(result),
+                () = sent(&mut body_sent), if deadline.is_none() => {
+                    deadline = Some(Instant::now() + self.limits.upstream_timeout);
+                }
+                () = until(deadline) => break None,
+            }
+        };
+
         match answer {
-            Err(_) => {
+            None => {
                 self.metrics.upstream_error("timeout");
                 error(
                     StatusCode::GATEWAY_TIMEOUT,
                     "the application behind this proxy did not answer in time",
                 )
             }
-            Ok(Err(failure)) => {
+            Some(Err(failure)) => {
                 if caused_by::<LengthLimitError>(&failure) {
-                    return error(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "the request body is larger than this proxy accepts",
-                    );
+                    return too_large();
                 }
                 let kind = if caused_by::<rustls::Error>(&failure) {
                     "tls"
@@ -119,14 +122,81 @@ impl Forwarder {
                     "the application behind this proxy did not answer",
                 )
             }
-            Ok(Ok(response)) => {
+            Some(Ok(response)) => {
                 let (mut parts, body) = response.into_parts();
                 strip_hop_by_hop(&mut parts.headers);
                 let body = body.map_err(|error| Box::new(error) as BoxError).boxed();
-                Response::from_parts(parts, body)
+                // The request stays "in flight" until its response body is done.
+                Response::from_parts(parts, Holding::new(body, permit).boxed())
             }
         }
     }
+}
+
+/// Resolves when the request body has been sent in full, or abandoned.
+async fn sent(body_sent: &mut watch::Receiver<bool>) {
+    let _ = body_sent.wait_for(|sent| *sent).await;
+}
+
+/// Resolves at `deadline`; never, if there is none yet.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Rewrite a request head for the upstream, or say why it must be refused.
+///
+/// Everything a client can use to make the upstream believe something false is
+/// decided here: where the request goes, which host it is for, and who sent it.
+pub(crate) fn prepare(
+    upstream: &Upstream,
+    parts: &mut Parts,
+    client: SocketAddr,
+) -> Result<(), StatusCode> {
+    // Only origin-form targets (`/path?query`) are forwarded. `*`, `host:port` and
+    // anything else would otherwise be glued onto the upstream address.
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|path| path.as_str())
+        .filter(|path| path.starts_with('/'))
+        .ok_or(StatusCode::BAD_REQUEST)?
+        .to_string();
+
+    // Exactly one host, in plain visible ASCII, or none at all.
+    let mut hosts = parts.headers.get_all(HOST).iter();
+    let host = match (hosts.next(), hosts.next()) {
+        (Some(_), Some(_)) => return Err(StatusCode::BAD_REQUEST),
+        (Some(value), None) => {
+            let host = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+            if host.is_empty() || !host.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Some(host.to_string())
+        }
+        (None, _) => parts.uri.authority().map(|a| a.as_str().to_string()),
+    };
+
+    let scheme = match upstream.scheme {
+        Scheme::Http => "http",
+        Scheme::Https => "https",
+    };
+    let uri = Uri::builder()
+        .scheme(scheme)
+        .authority(upstream.authority())
+        .path_and_query(path)
+        .build()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    strip_hop_by_hop(&mut parts.headers);
+    strip_client_identity(&mut parts.headers);
+    join_cookies(&mut parts.headers);
+    set_forwarding_headers(&mut parts.headers, client, host.as_deref());
+    parts.uri = uri;
+    parts.version = Version::HTTP_11;
+    Ok(())
 }
 
 /// Remove the fixed hop-by-hop headers and any header named in `Connection`.
@@ -146,18 +216,43 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// Drop what the client says about who it is and how it connected. This proxy is
+/// the first hop that can know, so only its own statement reaches the upstream.
+fn strip_client_identity(headers: &mut HeaderMap) {
+    let claimed: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| {
+            let name = name.as_str();
+            name.starts_with("x-forwarded-") || name == "forwarded" || name == "x-real-ip"
+        })
+        .cloned()
+        .collect();
+    for name in claimed {
+        headers.remove(name);
+    }
+}
+
+/// HTTP/2 lets a client split its cookies across several fields. HTTP/1.1 expects
+/// one `Cookie` header, so they are joined as RFC 9113 section 8.2.3 requires.
+fn join_cookies(headers: &mut HeaderMap) {
+    let cookies: Vec<&[u8]> = headers
+        .get_all(COOKIE)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    if cookies.len() < 2 {
+        return;
+    }
+    if let Ok(joined) = HeaderValue::from_bytes(&cookies.join(&b"; "[..])) {
+        headers.insert(COOKIE, joined);
+    }
+}
+
 /// Tell the upstream who the client was and how it connected.
 fn set_forwarding_headers(headers: &mut HeaderMap, client: SocketAddr, host: Option<&str>) {
     let ip = client.ip().to_string();
-
-    let chain = match headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(existing) if !existing.trim().is_empty() => format!("{existing}, {ip}"),
-        _ => ip.clone(),
-    };
-    set(headers, "x-forwarded-for", &chain);
+    set(headers, "x-forwarded-for", &ip);
+    set(headers, "x-real-ip", &ip);
     set(headers, "x-forwarded-proto", "https");
 
     // RFC 7239: an IPv6 address is bracketed and quoted.
@@ -178,14 +273,7 @@ fn set_forwarding_headers(headers: &mut HeaderMap, client: SocketAddr, host: Opt
             forwarded.push_str(&format!(";host={host}"));
         }
     }
-    let combined = match headers
-        .get("forwarded")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(existing) if !existing.trim().is_empty() => format!("{existing}, {forwarded}"),
-        _ => forwarded,
-    };
-    set(headers, "forwarded", &combined);
+    set(headers, "forwarded", &forwarded);
 }
 
 fn set(headers: &mut HeaderMap, name: &'static str, value: &str) {
@@ -217,6 +305,13 @@ fn caused_by<T: StdError + 'static>(failure: &(dyn StdError + 'static)) -> bool 
     false
 }
 
+fn too_large() -> Response<ProxyBody> {
+    error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "the request body is larger than this proxy accepts",
+    )
+}
+
 /// A plain-text error response from the proxy itself.
 pub(crate) fn error(status: StatusCode, message: &str) -> Response<ProxyBody> {
     let text = format!("{} {message}\n", status.as_u16());
@@ -230,4 +325,86 @@ pub(crate) fn error(status: StatusCode, message: &str) -> Response<ProxyBody> {
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use http::Request;
+
+    use super::*;
+
+    fn upstream() -> Upstream {
+        Upstream::parse("http://127.0.0.1:3000").unwrap()
+    }
+
+    fn prepared(target: &str, headers: &[(&str, &str)]) -> Result<Parts, StatusCode> {
+        let mut request = Request::builder().uri(target);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let (mut parts, ()) = request.body(()).unwrap().into_parts();
+        prepare(&upstream(), &mut parts, "192.0.2.1:5555".parse().unwrap())?;
+        Ok(parts)
+    }
+
+    #[test]
+    fn the_upstream_address_cannot_be_changed_by_the_request_target() {
+        for target in [
+            "/",
+            "/a?b=1",
+            "//evil.example/x",
+            "/@evil.example:9/x",
+            "/%2e%2e/x",
+        ] {
+            let parts = prepared(target, &[("host", "shop.example")]).unwrap();
+            assert_eq!(parts.uri.scheme_str(), Some("http"), "{target}");
+            assert_eq!(parts.uri.host(), Some("127.0.0.1"), "{target}");
+            assert_eq!(parts.uri.port_u16(), Some(3000), "{target}");
+            assert_eq!(parts.uri.path_and_query().unwrap().as_str(), target);
+        }
+    }
+
+    #[test]
+    fn targets_that_are_not_paths_are_refused() {
+        for target in ["*", "example.com:443", "http://other.example/x"] {
+            let result = prepared(target, &[("host", "shop.example")]);
+            match result {
+                Err(status) => assert_eq!(status, StatusCode::BAD_REQUEST, "{target}"),
+                // An absolute-form target is reduced to its path; the host it named is ignored.
+                Ok(parts) => assert_eq!(parts.uri.port_u16(), Some(3000), "{target}"),
+            }
+        }
+        assert_eq!(prepared("*", &[]).unwrap_err(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn only_this_proxys_statement_about_the_client_survives() {
+        let parts = prepared(
+            "/",
+            &[
+                ("host", "shop.example"),
+                ("x-forwarded-for", "6.6.6.6"),
+                ("x-forwarded-port", "80"),
+                ("x-forwarded-ssl", "off"),
+                ("x-real-ip", "6.6.6.6"),
+                ("forwarded", "for=6.6.6.6"),
+            ],
+        )
+        .unwrap();
+        let get = |name: &str| {
+            parts
+                .headers
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(get("x-forwarded-for").as_deref(), Some("192.0.2.1"));
+        assert_eq!(get("x-real-ip").as_deref(), Some("192.0.2.1"));
+        assert_eq!(get("x-forwarded-proto").as_deref(), Some("https"));
+        assert_eq!(
+            get("forwarded").as_deref(),
+            Some("for=192.0.2.1;proto=https;host=shop.example")
+        );
+        assert_eq!(get("x-forwarded-port"), None);
+        assert_eq!(get("x-forwarded-ssl"), None);
+    }
 }

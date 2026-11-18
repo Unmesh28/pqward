@@ -17,6 +17,10 @@ pub struct ScanOptions {
     pub timeout: Duration,
     /// Most targets scanned at the same time. Zero is treated as one.
     pub concurrency: usize,
+    /// Whether to also connect offering classical key exchange only, to learn if
+    /// the server still accepts it. Turn off to avoid being counted by the server
+    /// as a classical client; the report then leaves that question open.
+    pub probe_classical: bool,
 }
 
 /// Scan one target.
@@ -49,7 +53,13 @@ pub async fn scan_target(target: &Target, opts: &ScanOptions) -> TargetReport {
     };
     let pinned = [address];
     let (default, _) = probe_addresses(target, &pinned, Offer::Default, &with_header).await;
-    let (classical, _) = probe_addresses(target, &pinned, Offer::ClassicalOnly, &plain).await;
+    let classical = if opts.probe_classical {
+        probe_addresses(target, &pinned, Offer::ClassicalOnly, &plain)
+            .await
+            .0
+    } else {
+        ProbeResult::Skipped
+    };
 
     let mut report = assess(target, &pq, &default, &classical);
     report.address = Some(address.to_string());

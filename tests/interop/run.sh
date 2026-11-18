@@ -50,6 +50,8 @@ check() {
 }
 check "OpenSSL negotiates the hybrid with the proxy" \
   'openssl s_client -connect proxy:8443 -groups X25519MLKEM768 </dev/null 2>&1 | grep -q X25519MLKEM768'
+check "an OpenSSL client that lists classical first still gets the hybrid" \
+  'openssl s_client -connect proxy:8443 -groups X25519:X25519MLKEM768 </dev/null 2>&1 | grep -q X25519MLKEM768'
 check "a TLS 1.2 client is served under prefer" \
   'curl -sk --max-time 10 --tls-max 1.2 https://proxy:8443/ | grep -q ok'
 check "a TLS 1.2 client is refused under require" \

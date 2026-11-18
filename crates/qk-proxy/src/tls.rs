@@ -8,7 +8,7 @@ use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ServerConfig, SupportedProtocolVersion};
+use rustls::{NamedGroup, ServerConfig, SupportedProtocolVersion};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::config::{CertSource, Policy};
@@ -40,19 +40,29 @@ fn invalid(message: impl Into<String>) -> TlsError {
 /// `require` offers post-quantum groups and TLS 1.3 only, so there is no
 /// configuration under which it could complete a classical handshake.
 pub fn server_config(policy: Policy, cert: &CertSource) -> Result<Arc<ServerConfig>, TlsError> {
-    let kx_groups: Vec<&'static dyn SupportedKxGroup> = match policy {
-        Policy::Prefer => POST_QUANTUM.into_iter().chain(CLASSICAL).collect(),
-        Policy::Require => POST_QUANTUM.to_vec(),
+    let (chain, key) = load(cert)?;
+    build(policy == Policy::Require, chain, key)
+}
+
+fn build(
+    post_quantum_only: bool,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<ServerConfig>, TlsError> {
+    let kx_groups: Vec<&'static dyn SupportedKxGroup> = if post_quantum_only {
+        POST_QUANTUM.to_vec()
+    } else {
+        POST_QUANTUM.into_iter().chain(CLASSICAL).collect()
     };
-    let versions: &[&'static SupportedProtocolVersion] = match policy {
-        Policy::Prefer => &[&rustls::version::TLS13, &rustls::version::TLS12],
-        Policy::Require => &[&rustls::version::TLS13],
+    let versions: &[&'static SupportedProtocolVersion] = if post_quantum_only {
+        &[&rustls::version::TLS13]
+    } else {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
     };
     let provider = CryptoProvider {
         kx_groups,
         ..aws_lc_rs::default_provider()
     };
-    let (chain, key) = load(cert)?;
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .map_err(|error| invalid(format!("TLS setup failed: {error}")))?
@@ -65,6 +75,51 @@ pub fn server_config(policy: Policy, cert: &CertSource) -> Result<Arc<ServerConf
         })?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
+}
+
+/// The listener's TLS state: the policy and the configurations that enforce it.
+/// Kept together so a reload can never pair one policy with another's settings.
+pub struct ListenerTls {
+    pub policy: Policy,
+    /// Used when the client offers no post-quantum group this build supports.
+    /// Under `require` this is the post-quantum-only configuration too.
+    fallback: Arc<ServerConfig>,
+    post_quantum: Arc<ServerConfig>,
+}
+
+impl ListenerTls {
+    pub fn new(policy: Policy, cert: &CertSource) -> Result<ListenerTls, TlsError> {
+        let (chain, key) = load(cert)?;
+        let post_quantum = build(true, chain.clone(), key.clone_key())?;
+        let fallback = match policy {
+            Policy::Require => post_quantum.clone(),
+            Policy::Prefer => build(false, chain, key)?,
+        };
+        Ok(ListenerTls {
+            policy,
+            fallback,
+            post_quantum,
+        })
+    }
+
+    /// The configuration to finish a handshake with, given what the client offered.
+    ///
+    /// rustls chooses the key exchange in the client's order of preference, so a
+    /// client that lists a classical group first would get it even though it also
+    /// offers a hybrid. Whenever the client offers a post-quantum group at all,
+    /// the handshake is therefore finished with post-quantum groups only.
+    pub fn select(&self, offered: Option<&[NamedGroup]>) -> Arc<ServerConfig> {
+        let offers_post_quantum = offered.is_some_and(|groups| {
+            groups
+                .iter()
+                .any(|group| POST_QUANTUM.iter().any(|ours| ours.name() == *group))
+        });
+        if offers_post_quantum {
+            self.post_quantum.clone()
+        } else {
+            self.fallback.clone()
+        }
+    }
 }
 
 fn load(

@@ -7,10 +7,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{
-    client_tls, closes_within, config, get, pki, raw, send, tls_connect, Echo, BIG_BYTES,
+    client, client_tls, client_tls_with, closes_within, config, drained_within, get, negotiated,
+    pki, raw, send, send_on, tls_connect, Echo, BIG_BYTES,
 };
 use http::Version;
 use qk_proxy::{start, Policy};
+use rustls::crypto::aws_lc_rs::kx_group;
 use tokio::net::TcpStream;
 
 #[tokio::test]
@@ -91,6 +93,10 @@ async fn forwarding_headers_are_set_and_hop_by_hop_headers_removed() {
         "Upgrade: websocket\r\n",
         "X-Forwarded-For: 203.0.113.9\r\n",
         "X-Forwarded-Proto: http\r\n",
+        "X-Forwarded-Port: 80\r\n",
+        "X-Forwarded-Ssl: off\r\n",
+        "X-Real-IP: 6.6.6.6\r\n",
+        "Forwarded: for=6.6.6.6;proto=http\r\n",
         "X-Keep: yes\r\n\r\n"
     );
     let response = raw(proxy.addr, &pki, request.as_bytes()).await;
@@ -102,7 +108,8 @@ async fn forwarding_headers_are_set_and_hop_by_hop_headers_removed() {
 
     for expected in [
         "host: shop.example.com\n",
-        "x-forwarded-for: 203.0.113.9, 127.0.0.1\n",
+        "x-forwarded-for: 127.0.0.1\n",
+        "x-real-ip: 127.0.0.1\n",
         "x-forwarded-proto: https\n",
         "x-forwarded-host: shop.example.com\n",
         "x-keep: yes\n",
@@ -121,6 +128,10 @@ async fn forwarding_headers_are_set_and_hop_by_hop_headers_removed() {
         "upgrade:",
         "connection:",
         "x-forwarded-proto: http\n",
+        "203.0.113.9",
+        "6.6.6.6",
+        "x-forwarded-port",
+        "x-forwarded-ssl",
     ] {
         assert!(!body.contains(removed), "found {removed:?} in:\n{body}");
     }
@@ -324,4 +335,269 @@ async fn require_turns_classical_clients_away_and_counts_them() {
         "{text}"
     );
     assert_eq!(upstream.requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_client_that_lists_classical_first_still_gets_the_hybrid() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let proxy = start(config(upstream.addr, &pki)).await.unwrap();
+    for groups in [
+        vec![kx_group::X25519, kx_group::X25519MLKEM768],
+        vec![
+            kx_group::SECP256R1,
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+        ],
+        vec![kx_group::X25519, kx_group::SECP256R1MLKEM768],
+    ] {
+        let stream = tls_connect(proxy.addr, client_tls_with(&pki, groups, false))
+            .await
+            .unwrap();
+        assert!(
+            negotiated(&stream).contains("MLKEM768"),
+            "{}",
+            negotiated(&stream)
+        );
+    }
+    // A client with nothing post-quantum to offer is still served under `prefer`.
+    let stream = tls_connect(proxy.addr, client_tls(&pki, true))
+        .await
+        .unwrap();
+    assert_eq!(negotiated(&stream), "X25519");
+    // The server records a handshake just after the client sees it finish.
+    for _ in 0..40 {
+        if proxy.metrics().snapshot().total == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let counts = proxy.metrics().snapshot();
+    assert_eq!((counts.total, counts.classical), (4, 1));
+}
+
+#[tokio::test]
+async fn tls12_clients_are_served_under_prefer_and_refused_under_require() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let tls12 = || client_tls_with(&pki, vec![kx_group::X25519, kx_group::SECP256R1], true);
+
+    let prefer = start(config(upstream.addr, &pki)).await.unwrap();
+    let reply = send(prefer.addr, tls12(), false, "GET", "/", b"")
+        .await
+        .unwrap();
+    assert_eq!(reply.status, 200);
+    assert!(prefer
+        .metrics()
+        .render()
+        .contains("tls=\"1.2\",post_quantum=\"false\"} 1"));
+
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.policy = Policy::Require;
+    let require = start(cfg).await.unwrap();
+    assert!(send(require.addr, tls12(), false, "GET", "/", b"")
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn request_targets_that_are_not_paths_are_refused() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let proxy = start(config(upstream.addr, &pki)).await.unwrap();
+    for request in [
+        "OPTIONS * HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+        "POST * HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi",
+        "CONNECT 127.0.0.1:80 HTTP/1.1\r\nHost: 127.0.0.1:80\r\nConnection: close\r\n\r\n",
+    ] {
+        let response = raw(proxy.addr, &pki, request.as_bytes()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 400"),
+            "{request:?} -> {response:?}"
+        );
+    }
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ambiguous_host_headers_are_refused() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let proxy = start(config(upstream.addr, &pki)).await.unwrap();
+    let two = "GET / HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\nConnection: close\r\n\r\n";
+    assert!(raw(proxy.addr, &pki, two.as_bytes())
+        .await
+        .starts_with("HTTP/1.1 400"));
+    let odd = b"GET / HTTP/1.1\r\nHost: a\xffb\r\nConnection: close\r\n\r\n";
+    assert!(raw(proxy.addr, &pki, odd).await.starts_with("HTTP/1.1 400"));
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cookies_split_by_http2_are_joined_for_the_upstream() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let proxy = start(config(upstream.addr, &pki)).await.unwrap();
+    let h2 = client(client_tls(&pki, false), true);
+    let reply = send_on(
+        &h2,
+        proxy.addr,
+        "GET",
+        "/",
+        &[("cookie", "a=1"), ("cookie", "b=2")],
+        b"",
+    )
+    .await
+    .unwrap();
+    assert!(
+        reply.text().contains("\ncookie: a=1; b=2\n"),
+        "{}",
+        reply.text()
+    );
+    assert_eq!(reply.text().matches("\ncookie:").count(), 1);
+}
+
+#[tokio::test]
+async fn an_idle_connection_gives_its_slot_back() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.limits.idle_timeout = Duration::from_secs(1);
+    let proxy = start(cfg).await.unwrap();
+
+    // HTTP/2 and HTTP/1.1 clients that made one request and keep the connection open.
+    let h2 = client(client_tls(&pki, false), true);
+    let h1 = client(client_tls(&pki, false), false);
+    assert_eq!(
+        send_on(&h2, proxy.addr, "GET", "/", &[], b"")
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    assert_eq!(
+        send_on(&h1, proxy.addr, "GET", "/", &[], b"")
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    assert!(proxy
+        .metrics()
+        .render()
+        .contains("quantumkit_connections_active 2\n"));
+
+    assert!(
+        drained_within(&proxy, Duration::from_millis(2500)).await,
+        "idle connections were kept"
+    );
+    // The clients themselves are still alive and simply reconnect.
+    assert_eq!(
+        send_on(&h2, proxy.addr, "GET", "/", &[], b"")
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_is_dropped() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.limits.idle_timeout = Duration::from_secs(1);
+    cfg.limits.upstream_timeout = Duration::from_secs(1);
+    let proxy = start(cfg).await.unwrap();
+
+    let mut stream = tls_connect(proxy.addr, client_tls(&pki, false))
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut stream, b"GET /huge HTTP/1.1\r\nHost: a\r\n\r\n")
+        .await
+        .unwrap();
+    // Never read the 64 MiB answer.
+    assert!(
+        drained_within(&proxy, Duration::from_secs(4)).await,
+        "a stalled reader kept its slot"
+    );
+    drop(stream);
+}
+
+#[tokio::test]
+async fn an_upstream_that_stalls_mid_body_does_not_hold_the_client_forever() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.limits.idle_timeout = Duration::from_secs(1);
+    cfg.limits.upstream_timeout = Duration::from_secs(1);
+    let proxy = start(cfg).await.unwrap();
+
+    let mut stream = tls_connect(proxy.addr, client_tls(&pki, false))
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut stream,
+        b"GET /stall-body HTTP/1.1\r\nHost: a\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let closed = closes_within(&mut stream, Duration::from_secs(4)).await;
+    assert!(closed.is_some(), "the connection was still open after 4 s");
+}
+
+#[tokio::test]
+async fn a_slow_upload_that_keeps_moving_is_not_cut_off() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.limits.upstream_timeout = Duration::from_secs(1);
+    let proxy = start(cfg).await.unwrap();
+
+    let mut stream = tls_connect(proxy.addr, client_tls(&pki, false))
+        .await
+        .unwrap();
+    let head =
+        b"POST /upload HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+    tokio::io::AsyncWriteExt::write_all(&mut stream, head)
+        .await
+        .unwrap();
+    for byte in b"hello" {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::io::AsyncWriteExt::write_all(&mut stream, &[*byte])
+            .await
+            .unwrap();
+    }
+    let mut response = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut response).await;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.ends_with("\n\nhello"), "{response}");
+}
+
+#[tokio::test]
+async fn one_connection_cannot_flood_the_upstream() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.limits.max_in_flight = 2;
+    let proxy = start(cfg).await.unwrap();
+
+    let h2 = client(client_tls(&pki, false), true);
+    // Open the connection first so the six requests below share it.
+    assert_eq!(
+        send_on(&h2, proxy.addr, "GET", "/", &[], b"")
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let (h2, addr) = (h2.clone(), proxy.addr);
+        requests.spawn(async move {
+            send_on(&h2, addr, "GET", "/slow", &[], b"")
+                .await
+                .unwrap()
+                .status
+        });
+    }
+    let mut statuses = requests.join_all().await;
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 200, 503, 503, 503, 503]);
+    assert!(upstream.peak.load(Ordering::SeqCst) <= 2);
+    assert!(proxy
+        .metrics()
+        .render()
+        .contains("quantumkit_requests_shed_total 4\n"));
 }

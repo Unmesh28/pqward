@@ -16,6 +16,7 @@ async fn scan(port: u16) -> TargetReport {
     let options = ScanOptions {
         timeout: Duration::from_secs(5),
         concurrency: 1,
+        probe_classical: true,
     };
     scan_target(&target, &options).await
 }

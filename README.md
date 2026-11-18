@@ -92,15 +92,55 @@ quantumkit doctor --listen 0.0.0.0:8443 --to http://127.0.0.1:3000 \
 | `prefer` (default) | Offers post-quantum key exchange first. Older clients still connect, and each one is logged and counted. |
 | `require` | Accepts post-quantum key exchange only, over TLS 1.3 only. Other clients are refused. |
 
-Start with `prefer`. It cannot lock anyone out. `doctor` tells you how many connections were classical; when that number stays at zero, `--policy require` will turn nobody away.
+Start with `prefer`. It keeps serving every client that speaks TLS 1.2 or newer, whether or not it can do post-quantum key exchange. `doctor` tells you how many connections were classical; when that number stays at zero, `--policy require` will turn nobody away.
+
+Under `prefer`, a client that offers a post-quantum key exchange always gets one, even if it lists a classical one first.
+
+A `quantumkit scan` of your proxy counts as one classical connection, because it tests whether classical clients are still accepted. `doctor` does not make that connection, so it never changes the numbers it reports.
 
 ### What the proxy does and does not protect
 
 - It protects the connection between clients and the proxy.
 - It sees your traffic in the clear, because it has to forward it. Run it where you would trust a load balancer.
 - The connection from the proxy to your application is a separate one. On the same machine (`http://127.0.0.1:...`) nothing leaves the host. To another machine, use an `https://` address; plain `http://` there is unencrypted, and the proxy warns about it.
-- An `https://` application is verified like any other TLS server. For a private certificate authority use `--upstream-ca ca.pem`. For a self-signed certificate that will never validate, `doctor` prints an `--upstream-pin` value that trusts exactly that server's key. There is no option to skip verification.
+- An `https://` application is verified like any other TLS server. For a private certificate authority use `--upstream-ca ca.pem`. For a self-signed certificate that will never validate, `doctor` prints an `--upstream-pin` value that trusts exactly that server's key. A pin trusts the key and nothing else: the name and expiry date in the certificate are no longer checked, and the pin must be updated if the application gets a new key. There is no option to skip verification.
 - An application that only speaks TLS 1.1 or older cannot be reached over TLS. Put the proxy on the same machine and forward over plain HTTP.
+
+### What your application sees
+
+The proxy forwards each request as HTTP/1.1 with the path, method, body and `Host` header unchanged. It also:
+
+- sets `X-Forwarded-For` and `X-Real-IP` to the address of the client that connected to the proxy, `X-Forwarded-Proto` to `https`, `X-Forwarded-Host` to the original host, and a matching `Forwarded` header;
+- removes any of those headers that the client sent itself, so a client cannot claim to be someone else. If another proxy sits in front of this one, your application will see that proxy's address;
+- removes headers that belong to the client's connection (`Connection`, `Keep-Alive`, `Upgrade`, `Proxy-Authorization` and the like);
+- joins cookies that HTTP/2 clients split into one `Cookie` header;
+- refuses requests it cannot forward safely, with status 400: a target that is not a path (such as `*`), more than one `Host` header, or a `Host` that is not plain text.
+
+When something goes wrong the client gets a short plain-text answer from the proxy:
+
+| Status | Meaning |
+|---|---|
+| 400 | The request could not be forwarded as written |
+| 413 | The request body is larger than the limit |
+| 502 | Your application did not answer, or its certificate was not trusted |
+| 503 | The proxy is already forwarding as many requests as it is set to allow |
+| 504 | Your application did not answer in time |
+
+### Limits
+
+Each has a default and can be changed in the `[limits]` section of the configuration file.
+
+| Key | Default | What it bounds |
+|---|---|---|
+| `max_connections` | 1024 | Client connections open at once. More are refused immediately. |
+| `max_in_flight_requests` | 2048 | Requests being forwarded at once, across all connections. More get 503. |
+| `handshake_timeout_secs` | 10 | Time to finish the TLS handshake. |
+| `header_timeout_secs` | 10 | Time to send a request's headers. |
+| `upstream_timeout_secs` | 30 | Time your application has to start answering, counted from when the request has been sent to it in full. |
+| `idle_timeout_secs` | 60 | Time a connection may sit with no request in progress, and time a request in progress may go without any data moving. |
+| `max_header_bytes` | 65536 | Size of a request's headers. |
+| `max_body_bytes` | 104857600 | Size of a request body. |
+| `shutdown_grace_secs` | 30 | Time requests in progress get to finish when the proxy stops. |
 
 ### Running it
 
@@ -113,15 +153,23 @@ upstream = "http://127.0.0.1:3000"
 policy = "prefer"
 cert = "fullchain.pem"
 key = "privkey.pem"
+
+# Only for an https:// upstream. Give one or the other, not both.
+# [upstream_tls]
+# ca = "private-ca.pem"
+# pin = "sha256:..."        # `quantumkit doctor` prints the value
+
+# [limits]
+# idle_timeout_secs = 60
 ```
 
 - Logs are one JSON object per line on standard output. Each connection records the key exchange that was negotiated.
 - Health and metrics are served on `127.0.0.1:9090` (`/healthz`, and `/metrics` in Prometheus format). `--admin-listen` moves it; it has no authentication, so keep it off public networks.
 - `SIGHUP` reloads the certificate and policy. The new configuration is checked first; if anything is wrong the proxy keeps running with what it had.
 - `SIGTERM` stops accepting connections and lets requests in progress finish.
-- `quantumkit healthcheck` exits 0 when a running proxy is healthy. The container image uses it as its health check.
+- `quantumkit healthcheck` exits 0 when a running proxy is healthy, meaning it is accepting client connections. The container image uses it as its health check.
 
-In a container:
+In a container the proxy runs as user 65532, so the certificate and key files must be readable by that user. The built-in health check asks `127.0.0.1:9090` inside the container; it only works with the default admin address or `--admin-listen 0.0.0.0:9090`.
 
 ```sh
 docker run -p 8443:8443 -v "$PWD/certs:/certs:ro" quantumkit \

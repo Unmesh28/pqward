@@ -11,12 +11,17 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 async fn admin() -> (SocketAddr, watch::Sender<bool>) {
+    admin_with(true).await
+}
+
+async fn admin_with(accepting: bool) -> (SocketAddr, watch::Sender<bool>) {
     let metrics = Arc::new(Metrics::default());
     metrics.handshake(Some(&Group::from_iana(0x11EC)), TlsVersion::Tls13);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = watch::channel(false);
-    tokio::spawn(serve_admin(listener, metrics, stopped));
+    let accepting = Arc::new(std::sync::atomic::AtomicBool::new(accepting));
+    tokio::spawn(serve_admin(listener, metrics, accepting, stopped));
     (addr, stop)
 }
 
@@ -78,4 +83,15 @@ async fn it_stops_when_told() {
     stop.send(true).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(TcpStream::connect(addr).await.is_err());
+}
+
+#[tokio::test]
+async fn healthz_is_unhealthy_when_the_proxy_is_not_accepting() {
+    let (addr, _stop) = admin_with(false).await;
+    let response = raw(addr, &get("/healthz")).await;
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    // Metrics stay available for diagnosis.
+    assert!(raw(addr, &get("/metrics"))
+        .await
+        .starts_with("HTTP/1.1 200"));
 }

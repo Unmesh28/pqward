@@ -27,6 +27,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
 pub const BIG_BYTES: usize = 5 * 1024 * 1024;
+pub const HUGE_BYTES: usize = 64 * 1024 * 1024;
 
 fn temp_path(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -85,6 +86,8 @@ pub fn pki() -> Pki {
 pub struct Echo {
     pub addr: SocketAddr,
     pub requests: Arc<AtomicUsize>,
+    /// The most requests that were being handled at the same moment.
+    pub peak: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -107,7 +110,10 @@ impl Echo {
         let listener = listener.expect("could not bind the echo upstream");
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let current = Arc::new(AtomicUsize::new(0));
         let counter = requests.clone();
+        let peak_seen = peak.clone();
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
@@ -115,8 +121,19 @@ impl Echo {
                     return;
                 };
                 let counter = counter.clone();
+                let (current, peak_seen) = (current.clone(), peak_seen.clone());
                 connections.spawn(async move {
-                    let service = service_fn(move |request| echo(request, counter.clone()));
+                    let service = service_fn(move |request| {
+                        let (counter, current, peak_seen) =
+                            (counter.clone(), current.clone(), peak_seen.clone());
+                        async move {
+                            let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                            peak_seen.fetch_max(now, Ordering::SeqCst);
+                            let response = echo(request, counter).await;
+                            current.fetch_sub(1, Ordering::SeqCst);
+                            response
+                        }
+                    });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
@@ -126,6 +143,7 @@ impl Echo {
         Echo {
             addr,
             requests,
+            peak,
             task,
         }
     }
@@ -138,10 +156,33 @@ impl Echo {
     }
 }
 
+/// A response body that sends one chunk and then never finishes.
+struct Stalling(bool);
+
+impl hyper::body::Body for Stalling {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Infallible>>> {
+        if self.0 {
+            return std::task::Poll::Pending;
+        }
+        self.0 = true;
+        std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::from_static(
+            b"first chunk\n",
+        )))))
+    }
+}
+
+type EchoBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
+
 async fn echo(
     request: Request<Incoming>,
     counter: Arc<AtomicUsize>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<EchoBody>, Infallible> {
     counter.fetch_add(1, Ordering::SeqCst);
     let path = request
         .uri()
@@ -154,8 +195,13 @@ async fn echo(
     if path == "/slow" {
         tokio::time::sleep(Duration::from_millis(600)).await;
     }
+    if path == "/stall-body" {
+        return Ok(Response::new(Stalling(false).boxed()));
+    }
     let body = if path == "/big" {
         Bytes::from(vec![b'q'; BIG_BYTES])
+    } else if path == "/huge" {
+        Bytes::from(vec![b'q'; HUGE_BYTES])
     } else {
         let mut text = format!("{} {}\n", request.method(), path);
         for (name, value) in request.headers() {
@@ -166,7 +212,7 @@ async fn echo(
         bytes.extend_from_slice(&request.into_body().collect().await.unwrap().to_bytes());
         Bytes::from(bytes)
     };
-    let mut response = Response::new(Full::new(body));
+    let mut response = Response::new(Full::new(body).boxed());
     let headers = response.headers_mut();
     headers.insert("x-upstream", "echo".parse().unwrap());
     headers.insert("x-hop", "yes".parse().unwrap());
@@ -192,17 +238,38 @@ pub fn config(upstream: SocketAddr, pki: &Pki) -> ProxyConfig {
 
 /// A TLS client configuration that trusts the test authority.
 pub fn client_tls(pki: &Pki, classical_only: bool) -> ClientConfig {
-    let mut provider = aws_lc_rs::default_provider();
-    provider.kx_groups = if classical_only {
-        vec![kx_group::X25519]
+    if classical_only {
+        client_tls_with(pki, vec![kx_group::X25519], false)
     } else {
-        vec![kx_group::X25519MLKEM768, kx_group::X25519]
+        client_tls_with(pki, vec![kx_group::X25519MLKEM768, kx_group::X25519], false)
+    }
+}
+
+/// A client that offers exactly these groups, in this order.
+pub fn client_tls_with(
+    pki: &Pki,
+    groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    tls12_only: bool,
+) -> ClientConfig {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = groups;
+    let versions: &[&rustls::SupportedProtocolVersion] = if tls12_only {
+        &[&rustls::version::TLS12]
+    } else {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
     };
     ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .unwrap()
         .with_root_certificates(pki.roots.clone())
         .with_no_client_auth()
+}
+
+/// The key-exchange group a finished handshake negotiated, by name.
+pub fn negotiated(stream: &TlsStream<TcpStream>) -> String {
+    let (_, session) = stream.get_ref();
+    let group = session.negotiated_key_exchange_group().unwrap();
+    format!("{:?}", group.name())
 }
 
 pub struct Reply {
@@ -218,15 +285,10 @@ impl Reply {
     }
 }
 
-/// Send one request through a fresh client.
-pub async fn send(
-    proxy: SocketAddr,
-    tls: ClientConfig,
-    http2: bool,
-    method: &str,
-    path: &str,
-    body: &'static [u8],
-) -> Result<Reply, String> {
+pub type TestClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>;
+
+/// A client that keeps its connections open between requests.
+pub fn client(tls: ClientConfig, http2: bool) -> TestClient {
     let builder = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls)
         .https_only();
@@ -237,12 +299,37 @@ pub async fn send(
     } else {
         builder.enable_http1().wrap_connector(http)
     };
-    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build(connector);
-    let request = Request::builder()
+    Client::builder(TokioExecutor::new()).build(connector)
+}
+
+/// Send one request through a fresh client.
+pub async fn send(
+    proxy: SocketAddr,
+    tls: ClientConfig,
+    http2: bool,
+    method: &str,
+    path: &str,
+    body: &'static [u8],
+) -> Result<Reply, String> {
+    send_on(&client(tls, http2), proxy, method, path, &[], body).await
+}
+
+/// Send one request on an existing client, with extra headers.
+pub async fn send_on(
+    client: &TestClient,
+    proxy: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &'static [u8],
+) -> Result<Reply, String> {
+    let mut request = Request::builder()
         .method(method)
-        .uri(format!("https://{proxy}{path}"))
-        .body(Full::new(Bytes::from_static(body)))
-        .unwrap();
+        .uri(format!("https://{proxy}{path}"));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Full::new(Bytes::from_static(body))).unwrap();
     let response = client
         .request(request)
         .await
@@ -301,4 +388,20 @@ pub async fn closes_within<S: AsyncReadExt + Unpin>(
     })
     .await;
     read.ok().map(|()| started.elapsed())
+}
+
+/// Wait until the proxy reports no open client connections, or give up at `limit`.
+pub async fn drained_within(proxy: &qk_proxy::Running, limit: Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        if proxy
+            .metrics()
+            .render()
+            .contains("quantumkit_connections_active 0\n")
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
 }

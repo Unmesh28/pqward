@@ -2,6 +2,7 @@
 //! takes no input beyond the request line, and binds to loopback unless told otherwise.
 
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,9 +23,13 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 
 /// Serve `/healthz` and `/metrics` until `shutdown` becomes true.
+///
+/// `/healthz` answers 200 only while `accepting` is true, so a proxy whose client
+/// listener has stopped is never reported healthy.
 pub async fn serve_admin(
     listener: TcpListener,
     metrics: Arc<Metrics>,
+    accepting: Arc<AtomicBool>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     loop {
@@ -36,10 +41,12 @@ pub async fn serve_admin(
             },
         };
         let metrics = metrics.clone();
+        let accepting = accepting.clone();
         tokio::spawn(async move {
             let service = service_fn(move |request| {
                 let metrics = metrics.clone();
-                async move { Ok::<_, Infallible>(respond(&request, &metrics)) }
+                let accepting = accepting.load(Ordering::Relaxed);
+                async move { Ok::<_, Infallible>(respond(&request, &metrics, accepting)) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -52,7 +59,11 @@ pub async fn serve_admin(
     }
 }
 
-fn respond(request: &Request<Incoming>, metrics: &Metrics) -> Response<Full<Bytes>> {
+fn respond(
+    request: &Request<Incoming>,
+    metrics: &Metrics,
+    accepting: bool,
+) -> Response<Full<Bytes>> {
     let (status, body) = if request.method() != Method::GET {
         (
             StatusCode::METHOD_NOT_ALLOWED,
@@ -60,7 +71,11 @@ fn respond(request: &Request<Incoming>, metrics: &Metrics) -> Response<Full<Byte
         )
     } else {
         match request.uri().path() {
-            "/healthz" => (StatusCode::OK, "ok\n".to_string()),
+            "/healthz" if accepting => (StatusCode::OK, "ok\n".to_string()),
+            "/healthz" => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not accepting client connections\n".to_string(),
+            ),
             "/metrics" => (StatusCode::OK, metrics.render()),
             _ => (StatusCode::NOT_FOUND, "not found\n".to_string()),
         }
