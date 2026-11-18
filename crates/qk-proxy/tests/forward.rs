@@ -80,18 +80,18 @@ async fn get_and_post_pass_through_over_http2() {
 async fn forwarding_headers_are_set_and_hop_by_hop_headers_removed() {
     let (pki, upstream) = (pki(), Echo::start().await);
     let proxy = start(config(upstream.addr, &pki)).await.unwrap();
-    let request = format!(
-        "GET /headers HTTP/1.1\r\n\
-         Host: shop.example.com\r\n\
-         Connection: close, X-Secret-Hop\r\n\
-         X-Secret-Hop: 1\r\n\
-         Keep-Alive: timeout=5\r\n\
-         TE: trailers\r\n\
-         Proxy-Authorization: Basic abc\r\n\
-         Upgrade: websocket\r\n\
-         X-Forwarded-For: 203.0.113.9\r\n\
-         X-Forwarded-Proto: http\r\n\
-         X-Keep: yes\r\n\r\n"
+    let request = concat!(
+        "GET /headers HTTP/1.1\r\n",
+        "Host: shop.example.com\r\n",
+        "Connection: close, X-Secret-Hop\r\n",
+        "X-Secret-Hop: 1\r\n",
+        "Keep-Alive: timeout=5\r\n",
+        "TE: trailers\r\n",
+        "Proxy-Authorization: Basic abc\r\n",
+        "Upgrade: websocket\r\n",
+        "X-Forwarded-For: 203.0.113.9\r\n",
+        "X-Forwarded-Proto: http\r\n",
+        "X-Keep: yes\r\n\r\n"
     );
     let response = raw(proxy.addr, &pki, request.as_bytes()).await;
     let (head, body) = response.split_once("\r\n\r\n").unwrap();

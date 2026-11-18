@@ -138,10 +138,7 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
 /// leaves the previous description in place.
 async fn observe_upstream(shared: &Shared) {
     if let Some(leg) = upstream::observe_leg(&shared.config).await {
-        *shared
-            .upstream_leg
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = leg;
+        *write(&shared.upstream_leg) = leg;
     }
 }
 
@@ -169,6 +166,31 @@ impl Running {
         *read(&self.shared.policy)
     }
 
+    /// Apply a new certificate and policy without dropping connections.
+    ///
+    /// The new configuration is checked in full first. If anything about it is
+    /// wrong, nothing changes and the proxy keeps serving with what it has.
+    /// Addresses, the upstream and limits cannot change while running.
+    pub fn reload(&self, config: &ProxyConfig) -> Result<(), StartError> {
+        let current = &self.shared.config;
+        let fixed_parts_differ = config.listen != current.listen
+            || config.admin_listen != current.admin_listen
+            || config.upstream != current.upstream
+            || config.upstream_tls != current.upstream_tls
+            || config.limits != current.limits;
+        if fixed_parts_differ {
+            return Err(StartError::Reload(
+                "a change to listen, admin_listen, upstream, upstream_tls or limits needs a restart"
+                    .to_string(),
+            ));
+        }
+        let tls = server_config(config.policy, &config.cert)?;
+        *write(&self.shared.acceptor) = TlsAcceptor::from(tls);
+        *write(&self.shared.policy) = config.policy;
+        tracing::info!(event = "reloaded", policy = %config.policy, "configuration reloaded");
+        Ok(())
+    }
+
     /// Stop accepting, let requests in flight finish within the grace period, then return.
     pub async fn shutdown(self) {
         let _ = self.stop.send(true);
@@ -180,6 +202,11 @@ impl Running {
 
 fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 async fn accept_loop(listener: TcpListener, shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
