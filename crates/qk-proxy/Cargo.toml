@@ -6,19 +6,28 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
+bytes.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
 qk-core.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
 toml.workspace = true
+tracing.workspace = true
+webpki-roots.workspace = true
 x509-parser.workspace = true
 
 [dev-dependencies]
 qk-scan.workspace = true
-tokio.workspace = true
-tokio-rustls.workspace = true
+qk-testpeer.workspace = true
 
 [lints]
 workspace = true

@@ -4,12 +4,16 @@
 //! The proxy sees plaintext at its termination point. Its two legs, client to proxy
 //! and proxy to upstream, are separate connections and are reported separately.
 
+mod admin;
 mod config;
+mod metrics;
 mod tls;
 
+pub use admin::serve_admin;
 pub use config::{
     CertSource, ConfigError, Limits, Policy, ProxyConfig, Scheme, Settings, Upstream, UpstreamTls,
 };
+pub use metrics::{parse_snapshot, Metrics, Snapshot};
 pub use tls::{
     certificate_expiry, dev_certificate_der, key_file_warnings, server_config, TlsError,
 };
