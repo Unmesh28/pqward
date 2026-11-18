@@ -1,5 +1,6 @@
 //! `quantumkit`: see, fix and prove post-quantum protection.
 
+mod cbom;
 mod doctor;
 mod flags;
 mod logging;
@@ -69,6 +70,10 @@ struct ScanArgs {
     #[arg(long)]
     json: bool,
 
+    /// Print a cryptographic inventory (CycloneDX 1.6 CBOM) instead of text.
+    #[arg(long, conflicts_with = "json")]
+    cbom: bool,
+
     /// Seconds to wait for each connection and each handshake (1 to 300).
     #[arg(long, value_name = "SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=300))]
     timeout: u64,
@@ -115,13 +120,27 @@ async fn scan(args: ScanArgs) -> ExitCode {
     };
     let report = scan_targets(&targets, &options).await;
 
+    let as_json = |value: Result<String, serde_json::Error>| {
+        value.map(|json| format!("{json}\n")).map_err(|error| {
+            eprintln!("quantumkit: could not write the report: {error}");
+            ExitCode::from(EXIT_USAGE)
+        })
+    };
     let text = if args.json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(json) => format!("{json}\n"),
-            Err(error) => {
-                eprintln!("quantumkit: could not write the report: {error}");
-                return ExitCode::from(EXIT_USAGE);
-            }
+        match as_json(serde_json::to_string_pretty(&report)) {
+            Ok(text) => text,
+            Err(code) => return code,
+        }
+    } else if args.cbom {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+            .unwrap_or(0);
+        let document = cbom::cbom(&report, &cbom::serial_number(), &qk_core::rfc3339_utc(now));
+        match as_json(serde_json::to_string_pretty(&document)) {
+            Ok(text) => text,
+            Err(code) => return code,
         }
     } else {
         render::render(&report)

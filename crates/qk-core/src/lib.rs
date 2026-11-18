@@ -3,6 +3,7 @@
 mod cert;
 mod group;
 mod report;
+mod time;
 
 pub use cert::CertInfo;
 pub use group::{Group, GroupClass, Protocol, TlsVersion};
@@ -10,3 +11,4 @@ pub use report::{
     Evidence, Finding, Impersonation, Protection, ScanReport, TargetReport, UnknownReason,
     SCHEMA_VERSION,
 };
+pub use time::rfc3339_utc;

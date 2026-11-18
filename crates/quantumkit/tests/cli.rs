@@ -187,3 +187,57 @@ fn flag_upper_bounds_are_usage_errors() {
         assert_eq!(out.status.code(), Some(64), "args: {args:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cbom_is_printed_and_does_not_change_the_exit_code() {
+    let protected = spawn(Spec::default()).await;
+    let classical = spawn(Spec {
+        groups: Groups::Classical,
+        ..Spec::default()
+    })
+    .await;
+    let out = run(scan(&["--cbom", &addr(&protected), &addr(&classical)])).await;
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(document["bomFormat"], "CycloneDX");
+    assert_eq!(document["specVersion"], "1.6");
+    assert!(document["serialNumber"]
+        .as_str()
+        .unwrap()
+        .starts_with("urn:uuid:"));
+    let references: Vec<&str> = document["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|component| component["bom-ref"].as_str().unwrap())
+        .collect();
+    assert!(references.contains(&format!("protocol:{}", addr(&protected)).as_str()));
+    assert!(references.contains(&format!("protocol:{}", addr(&classical)).as_str()));
+    assert!(references.contains(&"algorithm:X25519MLKEM768"));
+}
+
+#[test]
+fn cbom_of_an_unreachable_target_is_an_empty_inventory_with_exit_2() {
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    let out = Command::cargo_bin("quantumkit")
+        .unwrap()
+        .args(["scan", "--timeout", "2", "--cbom", &closed])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(document["components"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn cbom_and_json_cannot_be_combined() {
+    let out = Command::cargo_bin("quantumkit")
+        .unwrap()
+        .args(["scan", "--cbom", "--json", "a.example"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+}
