@@ -25,7 +25,7 @@ use crate::admin::serve_admin;
 use crate::body::Holding;
 use crate::config::{Mode, Policy, ProxyConfig};
 use crate::forward::Forwarder;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, CLIENT_CERT_REFUSED};
 use crate::progress::{Progress, Watched};
 use crate::tls::{ListenerTls, TlsError};
 use crate::upstream;
@@ -82,7 +82,11 @@ pub struct Running {
 /// Start a proxy. Fails before accepting anything if the configuration cannot be honoured.
 pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     let tls = match config.mode {
-        Mode::Inbound => Some(ListenerTls::new(config.policy, &config.cert)?),
+        Mode::Inbound => Some(ListenerTls::new(
+            config.policy,
+            &config.cert,
+            config.client_ca.as_deref(),
+        )?),
         Mode::Outbound => None,
     };
     let metrics = Arc::new(Metrics::default());
@@ -215,7 +219,8 @@ impl Running {
         }
     }
 
-    /// Apply a new certificate and policy without dropping connections.
+    /// Apply a new certificate, policy and client authority without dropping
+    /// connections. Connections already open keep the terms they were made on.
     ///
     /// The new configuration is checked in full first. If anything about it is
     /// wrong, nothing changes and the proxy keeps serving with what it has.
@@ -240,9 +245,14 @@ impl Running {
                     .to_string(),
             ));
         };
-        let tls = ListenerTls::new(config.policy, &config.cert)?;
+        let tls = ListenerTls::new(config.policy, &config.cert, config.client_ca.as_deref())?;
         *write(listener_tls) = Arc::new(tls);
-        tracing::info!(event = "reloaded", policy = %config.policy, "configuration reloaded");
+        tracing::info!(
+            event = "reloaded",
+            policy = %config.policy,
+            client_certificates = if config.client_ca.is_some() { "required" } else { "not asked for" },
+            "configuration reloaded"
+        );
         Ok(())
     }
 
@@ -455,9 +465,16 @@ async fn serve(
         .negotiated_key_exchange_group()
         .map(|group| Group::from_iana(u16::from(group.name())));
     shared.metrics.handshake(group.as_ref(), version);
+    // Present only when the listener asks for client certificates; by this
+    // point the certificate has been verified against the authority.
+    let client_cert = session
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .and_then(|leaf| crate::tls::client_subject(leaf));
     tracing::info!(
         event = "connection",
         client = %client,
+        client_cert = client_cert.as_deref(),
         tls = %version,
         group = group.as_ref().map_or("unknown", |group| group.name.as_str()),
         post_quantum = group.as_ref().is_some_and(Group::is_post_quantum),
@@ -566,6 +583,15 @@ fn failure_reason(error: &std::io::Error) -> &'static str {
     };
     match tls {
         rustls::Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon) => "no_shared_group",
+        // The client cannot check the kind of signature this certificate needs:
+        // an older client meeting a post-quantum certificate.
+        rustls::Error::PeerIncompatible(PeerIncompatible::NoSignatureSchemesInCommon) => {
+            "no_shared_signature"
+        }
+        // Only a listener that asks for client certificates verifies any.
+        rustls::Error::NoCertificatesPresented | rustls::Error::InvalidCertificate(_) => {
+            CLIENT_CERT_REFUSED
+        }
         rustls::Error::PeerIncompatible(reason) if format!("{reason:?}").contains("Tls1") => {
             "tls_version"
         }

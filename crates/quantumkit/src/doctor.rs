@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qk_core::{Protection, ScanReport, UnknownReason, SCHEMA_VERSION};
 use qk_proxy::{
-    certificate_expiry, key_file_warnings, observe_upstream, parse_snapshot, server_config,
-    spki_pin, CertSource, Mode, Policy, ProxyConfig, Scheme,
+    certificate_expiry, check_client_ca, key_file_warnings, observe_upstream, parse_snapshot,
+    server_config, spki_pin, CertSource, Mode, Policy, ProxyConfig, Scheme,
 };
 use qk_scan::{probe, scan_target, Offer, ProbeOptions, ProbeResult, ScanOptions, Target};
 
@@ -26,6 +26,8 @@ const EXPIRY_WARNING_DAYS: i64 = 14;
 /// Fewest connections on which "nobody would be turned away" is worth saying.
 const ENOUGH_CONNECTIONS: u64 = 100;
 const SECONDS_PER_DAY: i64 = 86_400;
+/// How long to wait for the proxy to count a client it has just turned away.
+const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Level {
@@ -110,11 +112,94 @@ async fn run_checks(flags: &ProxyFlags, report: &mut Report) -> Option<String> {
         return None;
     }
     check_certificate(&config, report);
+    let asks_for_client_certificates = check_client_authority(&config, report);
     check_upstream(&config, report).await;
     // Counters are read before the listener is scanned, so the report describes
     // real clients and not this command's own connections.
-    check_traffic(&config, report);
-    check_listener(&config, report).await
+    let refused_before = check_traffic(&config, report);
+    let scan = check_listener(&config, report).await;
+    if asks_for_client_certificates && scan.is_some() {
+        check_refusal(&config, refused_before, report);
+    }
+    scan
+}
+
+/// Inbound mode with `client_ca`: can the file be used, and what is in it?
+/// Returns true when the configuration asks clients for certificates and the
+/// authority file is usable.
+fn check_client_authority(config: &ProxyConfig, report: &mut Report) -> bool {
+    let Some(path) = &config.client_ca else {
+        return false;
+    };
+    if let Err(error) = check_client_ca(path) {
+        report.add(Level::Fail, error.to_string());
+        return false;
+    }
+    let authorities: Vec<_> = std::fs::read(path)
+        .map(|bytes| {
+            x509_parser::pem::Pem::iter_from_buffer(&bytes)
+                .filter_map(Result::ok)
+                .filter_map(|pem| qk_scan::inspect(&pem.contents))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut algorithms: Vec<&str> = authorities
+        .iter()
+        .map(|authority| authority.key_algorithm.as_str())
+        .collect();
+    algorithms.dedup();
+    report.add(
+        Level::Ok,
+        format!(
+            "clients must present a certificate issued by an authority in {} ({})",
+            path.display(),
+            algorithms.join(", ")
+        ),
+    );
+    if authorities.iter().any(|authority| !authority.post_quantum) {
+        report.add(
+            Level::Warn,
+            "the client authority uses a classical signature: someone with a future quantum computer could forge a client certificate. `quantumkit pki init` makes an ML-DSA-65 authority",
+        );
+    }
+    true
+}
+
+/// The scan of the listener just made a connection without a client certificate.
+/// The proxy counts each client it turns away for that reason, so the count
+/// going up is the observation that the rule is being enforced.
+fn check_refusal(config: &ProxyConfig, before: Option<u64>, report: &mut Report) {
+    let Some(before) = before else {
+        report.add(
+            Level::Warn,
+            "could not confirm that clients without a certificate are turned away: the admin port is not answering",
+        );
+        return;
+    };
+    let deadline = std::time::Instant::now() + REFUSAL_WAIT;
+    loop {
+        let now = fetch(config.admin_listen, "/metrics")
+            .ok()
+            .map(|response| parse_snapshot(&response).client_cert_refusals);
+        if now.is_some_and(|count| count > before) {
+            report.add(
+                Level::Ok,
+                "a connection without a client certificate was turned away (observed)",
+            );
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    report.add(
+        Level::Fail,
+        format!(
+            "a connection without a client certificate was not turned away by whatever answers on {}. If the proxy was started before `client_ca` was set, reload it (SIGHUP) or restart it",
+            config.listen
+        ),
+    );
 }
 
 fn check_certificate(config: &ProxyConfig, report: &mut Report) {
@@ -160,6 +245,14 @@ fn check_certificate(config: &ProxyConfig, report: &mut Report) {
 }
 
 async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
+    if let Some(warning) = config
+        .upstream_tls
+        .client_key
+        .as_deref()
+        .and_then(key_file_warnings)
+    {
+        report.add(Level::Warn, warning);
+    }
     let url = config.upstream.url();
     let address = (config.upstream.host.as_str(), config.upstream.port);
 
@@ -350,7 +443,8 @@ fn check_outbound_traffic(config: &ProxyConfig, report: &mut Report) {
 }
 
 /// Read the running proxy's counters and say what switching to `require` would do.
-fn check_traffic(config: &ProxyConfig, report: &mut Report) {
+/// Returns how many clients it has turned away for their certificate so far.
+fn check_traffic(config: &ProxyConfig, report: &mut Report) -> Option<u64> {
     let Ok(response) = fetch(config.admin_listen, "/metrics") else {
         report.add(
             Level::Warn,
@@ -359,9 +453,10 @@ fn check_traffic(config: &ProxyConfig, report: &mut Report) {
                 config.admin_listen
             ),
         );
-        return;
+        return None;
     };
     let counts = parse_snapshot(&response);
+    let refused = Some(counts.client_cert_refusals);
     report.add(
         Level::Ok,
         format!(
@@ -370,7 +465,7 @@ fn check_traffic(config: &ProxyConfig, report: &mut Report) {
         ),
     );
     if config.policy != Policy::Prefer {
-        return;
+        return refused;
     }
     if counts.classical > 0 {
         report.add(
@@ -389,4 +484,5 @@ fn check_traffic(config: &ProxyConfig, report: &mut Report) {
             ),
         );
     }
+    refused
 }

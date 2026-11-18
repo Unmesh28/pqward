@@ -197,6 +197,10 @@ pub struct UpstreamTls {
     pub ca: Option<PathBuf>,
     /// `sha256:<64 hex>` of the upstream's public key, trusted instead of any authority.
     pub pin: Option<String>,
+    /// A certificate the proxy presents to an upstream that asks clients for one.
+    pub client_cert: Option<PathBuf>,
+    /// The private key for `client_cert`.
+    pub client_key: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +253,9 @@ pub struct ProxyConfig {
     pub upstream: Upstream,
     pub policy: Policy,
     pub cert: CertSource,
+    /// Inbound mode: when set, every client must present a certificate issued by
+    /// an authority in this file. A client without one completes no request.
+    pub client_ca: Option<PathBuf>,
     pub admin_listen: SocketAddr,
     pub upstream_tls: UpstreamTls,
     pub limits: Limits,
@@ -298,6 +305,7 @@ pub struct Settings {
     pub cert: Option<PathBuf>,
     pub key: Option<PathBuf>,
     pub dev_cert: Option<bool>,
+    pub client_ca: Option<PathBuf>,
     pub admin_listen: Option<SocketAddr>,
     #[serde(default)]
     pub upstream_tls: UpstreamTlsSettings,
@@ -310,6 +318,8 @@ pub struct Settings {
 pub struct UpstreamTlsSettings {
     pub ca: Option<PathBuf>,
     pub pin: Option<String>,
+    pub client_cert: Option<PathBuf>,
+    pub client_key: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -361,10 +371,19 @@ impl Settings {
             } else {
                 self.dev_cert
             }),
+            client_ca: over.client_ca.or(self.client_ca),
             admin_listen: over.admin_listen.or(self.admin_listen),
             upstream_tls: UpstreamTlsSettings {
                 ca: over.upstream_tls.ca.or(self.upstream_tls.ca),
                 pin: over.upstream_tls.pin.or(self.upstream_tls.pin),
+                client_cert: over
+                    .upstream_tls
+                    .client_cert
+                    .or(self.upstream_tls.client_cert),
+                client_key: over
+                    .upstream_tls
+                    .client_key
+                    .or(self.upstream_tls.client_key),
             },
             limits: LimitSettings {
                 max_connections: over.limits.max_connections.or(self.limits.max_connections),
@@ -454,16 +473,37 @@ impl Settings {
                     "upstream: outbound mode needs an https:// address; its purpose is the TLS connection out",
                 ));
             }
+            if self.client_ca.is_some() {
+                return Err(invalid(
+                    "client_ca: only applies to inbound mode; in outbound mode the application connects in plain HTTP on this machine. To present a certificate to the remote service, use upstream_tls.client_cert and client_key",
+                ));
+            }
         }
 
         let pin = match self.upstream_tls.pin {
             None => None,
             Some(pin) => Some(normalize_pin(&pin)?),
         };
-        if upstream.scheme == Scheme::Http && (self.upstream_tls.ca.is_some() || pin.is_some()) {
+        let client_identity =
+            self.upstream_tls.client_cert.is_some() || self.upstream_tls.client_key.is_some();
+        if upstream.scheme == Scheme::Http
+            && (self.upstream_tls.ca.is_some() || pin.is_some() || client_identity)
+        {
             return Err(invalid(
                 "upstream_tls: only applies to an https:// upstream, and this one is http://",
             ));
+        }
+        match (
+            &self.upstream_tls.client_cert,
+            &self.upstream_tls.client_key,
+        ) {
+            (Some(_), None) => return Err(invalid(
+                "upstream_tls.client_key: missing; `client_cert` needs the matching `client_key`",
+            )),
+            (None, Some(_)) => return Err(invalid(
+                "upstream_tls.client_cert: missing; `client_key` needs the matching `client_cert`",
+            )),
+            _ => {}
         }
 
         if self.upstream_tls.ca.is_some() && pin.is_some() {
@@ -552,12 +592,15 @@ impl Settings {
             upstream,
             policy: self.policy.unwrap_or(Policy::Prefer),
             cert,
+            client_ca: self.client_ca,
             admin_listen: self
                 .admin_listen
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 9090))),
             upstream_tls: UpstreamTls {
                 ca: self.upstream_tls.ca,
                 pin,
+                client_cert: self.upstream_tls.client_cert,
+                client_key: self.upstream_tls.client_key,
             },
             limits,
         })

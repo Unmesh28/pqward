@@ -8,7 +8,9 @@ use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{NamedGroup, ServerConfig, SupportedProtocolVersion};
+use rustls::server::danger::ClientCertVerifier;
+use rustls::server::WebPkiClientVerifier;
+use rustls::{NamedGroup, RootCertStore, ServerConfig, SupportedProtocolVersion};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::config::{CertSource, Policy};
@@ -41,13 +43,78 @@ fn invalid(message: impl Into<String>) -> TlsError {
 /// configuration under which it could complete a classical handshake.
 pub fn server_config(policy: Policy, cert: &CertSource) -> Result<Arc<ServerConfig>, TlsError> {
     let (chain, key) = load(cert)?;
-    build(policy == Policy::Require, chain, key)
+    build(policy == Policy::Require, chain, key, None)
+}
+
+/// Longest client certificate subject written to the log.
+const SUBJECT_LOG_LIMIT: usize = 128;
+
+/// Check that a `client_ca` file can be used, without starting anything.
+pub fn check_client_ca(path: &Path) -> Result<(), TlsError> {
+    client_verifier(path).map(|_| ())
+}
+
+/// A verifier that accepts only clients holding a certificate issued by an
+/// authority in `path`. A client that presents none is refused: there is no
+/// optional mode.
+fn client_verifier(path: &Path) -> Result<Arc<dyn ClientCertVerifier>, TlsError> {
+    let unreadable = |error: &dyn std::fmt::Display| {
+        invalid(format!(
+            "client_ca: cannot read {}: {error}",
+            path.display()
+        ))
+    };
+    let mut roots = RootCertStore::empty();
+    let certificates = CertificateDer::pem_file_iter(path).map_err(|error| unreadable(&error))?;
+    for certificate in certificates {
+        let certificate = certificate.map_err(|error| unreadable(&error))?;
+        roots.add(certificate).map_err(|error| unreadable(&error))?;
+    }
+    if roots.is_empty() {
+        return Err(invalid(format!(
+            "client_ca: {} contains no certificate",
+            path.display()
+        )));
+    }
+    WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(aws_lc_rs::default_provider()),
+    )
+    .build()
+    .map_err(|error| {
+        invalid(format!(
+            "client_ca: {} cannot be used: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// The subject of a client's certificate, made safe for a log line: printable
+/// ASCII only, and not longer than the limit. The certificate has already been
+/// verified, but its text was chosen by whoever asked for it.
+pub(crate) fn client_subject(der: &[u8]) -> Option<String> {
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    let subject: String = cert
+        .subject()
+        .to_string()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .take(SUBJECT_LOG_LIMIT)
+        .collect();
+    Some(subject)
 }
 
 fn build(
     post_quantum_only: bool,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
+    clients: Option<Arc<dyn ClientCertVerifier>>,
 ) -> Result<Arc<ServerConfig>, TlsError> {
     let kx_groups: Vec<&'static dyn SupportedKxGroup> = if post_quantum_only {
         POST_QUANTUM.to_vec()
@@ -63,16 +130,18 @@ fn build(
         kx_groups,
         ..aws_lc_rs::default_provider()
     };
-    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+    let builder = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
-        .map_err(|error| invalid(format!("TLS setup failed: {error}")))?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .map_err(|error| {
-            invalid(format!(
-                "key: the private key cannot be used with this certificate ({error})"
-            ))
-        })?;
+        .map_err(|error| invalid(format!("TLS setup failed: {error}")))?;
+    let builder = match clients {
+        Some(verifier) => builder.with_client_cert_verifier(verifier),
+        None => builder.with_no_client_auth(),
+    };
+    let mut config = builder.with_single_cert(chain, key).map_err(|error| {
+        invalid(format!(
+            "key: the private key cannot be used with this certificate ({error})"
+        ))
+    })?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -88,12 +157,19 @@ pub struct ListenerTls {
 }
 
 impl ListenerTls {
-    pub fn new(policy: Policy, cert: &CertSource) -> Result<ListenerTls, TlsError> {
+    /// With `client_ca`, every client must present a certificate issued by an
+    /// authority in that file, whichever configuration finishes the handshake.
+    pub fn new(
+        policy: Policy,
+        cert: &CertSource,
+        client_ca: Option<&Path>,
+    ) -> Result<ListenerTls, TlsError> {
         let (chain, key) = load(cert)?;
-        let post_quantum = build(true, chain.clone(), key.clone_key())?;
+        let clients = client_ca.map(client_verifier).transpose()?;
+        let post_quantum = build(true, chain.clone(), key.clone_key(), clients.clone())?;
         let fallback = match policy {
             Policy::Require => post_quantum.clone(),
-            Policy::Prefer => build(false, chain, key)?,
+            Policy::Prefer => build(false, chain, key, clients)?,
         };
         Ok(ListenerTls {
             policy,
@@ -218,5 +294,40 @@ pub fn key_file_warnings(path: &Path) -> Option<String> {
     {
         let _ = path;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn certificate_named(name: &str) -> Vec<u8> {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        params.self_signed(&key).unwrap().der().to_vec()
+    }
+
+    #[test]
+    fn a_client_subject_is_logged_as_written() {
+        let der = certificate_named("orders-sidecar");
+        assert_eq!(client_subject(&der).as_deref(), Some("CN=orders-sidecar"));
+    }
+
+    #[test]
+    fn a_client_subject_cannot_put_control_characters_or_a_flood_in_the_log() {
+        let hostile = format!("a\nb\u{1b}[31m\u{e9}{}", "x".repeat(400));
+        let subject = client_subject(&certificate_named(&hostile)).unwrap();
+        assert_eq!(subject.len(), SUBJECT_LOG_LIMIT);
+        assert!(subject.bytes().all(|byte| (0x20..0x7f).contains(&byte)));
+        assert!(subject.starts_with("CN=a?b?[31m?xxx"), "{subject}");
+    }
+
+    #[test]
+    fn something_that_is_not_a_certificate_has_no_subject() {
+        assert_eq!(client_subject(b"not a certificate"), None);
     }
 }

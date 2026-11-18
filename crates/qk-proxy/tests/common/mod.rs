@@ -288,6 +288,7 @@ pub fn config(upstream: SocketAddr, pki: &Pki) -> ProxyConfig {
             cert: pki.cert.clone(),
             key: pki.key.clone(),
         },
+        client_ca: None,
         admin_listen: "127.0.0.1:0".parse().unwrap(),
         upstream_tls: UpstreamTls::default(),
         limits: Limits::default(),

@@ -23,6 +23,10 @@ pub struct Metrics {
     tunnels: AtomicU64,
 }
 
+/// The failure reason for a client that presented no acceptable certificate to a
+/// listener that requires one.
+pub(crate) const CLIENT_CERT_REFUSED: &str = "client_cert";
+
 /// The numbers behind "how many clients would `require` turn away".
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Snapshot {
@@ -32,6 +36,8 @@ pub struct Snapshot {
     pub classical: u64,
     /// Handshakes that did not complete.
     pub failures: u64,
+    /// Of those, clients turned away for lack of an acceptable certificate.
+    pub client_cert_refusals: u64,
     /// TLS connections made to the upstream.
     pub upstream_total: u64,
     /// Of those, the ones without post-quantum key exchange.
@@ -125,10 +131,14 @@ impl Metrics {
         };
         let handshakes = locked(&self.handshakes);
         let upstream = locked(&self.upstream_handshakes);
+        // Locked once: a second lock taken while the first guard is still alive
+        // would wait on itself for ever.
+        let failures = locked(&self.handshake_failures);
         Snapshot {
             total: handshakes.values().sum(),
             classical: classical(&handshakes),
-            failures: locked(&self.handshake_failures).values().sum(),
+            failures: failures.values().sum(),
+            client_cert_refusals: failures.get(CLIENT_CERT_REFUSED).copied().unwrap_or(0),
             upstream_total: upstream.values().sum(),
             upstream_classical: classical(&upstream),
         }
@@ -261,6 +271,9 @@ pub fn parse_snapshot(text: &str) -> Snapshot {
             }
         } else if series.starts_with("quantumkit_handshake_failures_total{") {
             snapshot.failures = snapshot.failures.saturating_add(count);
+            if series.contains(&format!("reason=\"{CLIENT_CERT_REFUSED}\"")) {
+                snapshot.client_cert_refusals = snapshot.client_cert_refusals.saturating_add(count);
+            }
         }
     }
     snapshot
@@ -333,10 +346,21 @@ mod tests {
                 total: 3,
                 classical: 1,
                 failures: 1,
+                client_cert_refusals: 0,
                 upstream_total: 0,
                 upstream_classical: 0,
             }
         );
+    }
+
+    #[test]
+    fn a_snapshot_counts_clients_refused_for_their_certificate() {
+        let metrics = sample();
+        metrics.handshake_failure(CLIENT_CERT_REFUSED);
+        metrics.handshake_failure(CLIENT_CERT_REFUSED);
+        let snapshot = metrics.snapshot();
+        assert_eq!((snapshot.failures, snapshot.client_cert_refusals), (3, 2));
+        assert_eq!(parse_snapshot(&metrics.render()), snapshot);
     }
 
     #[test]

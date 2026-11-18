@@ -29,6 +29,7 @@ x509-parser.workspace = true
 [dev-dependencies]
 qk-scan.workspace = true
 qk-testpeer.workspace = true
+time.workspace = true
 
 [lints]
 workspace = true

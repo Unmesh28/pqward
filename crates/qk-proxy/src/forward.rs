@@ -142,7 +142,9 @@ impl Forwarder {
                 if caused_by::<LengthLimitError>(&failure) {
                     return too_large();
                 }
-                let kind = if caused_by::<rustls::Error>(&failure) {
+                let kind = if cause::<rustls::Error>(&failure).is_some_and(refused_as_client) {
+                    "client_cert"
+                } else if caused_by::<rustls::Error>(&failure) {
                     "tls"
                 } else if failure.is_connect() {
                     "connect"
@@ -152,6 +154,12 @@ impl Forwarder {
                 self.metrics.upstream_error(kind);
                 tracing::warn!(event = "upstream_error", kind, "upstream request failed");
                 let message = match (self.mode, kind) {
+                    (Mode::Outbound, "client_cert") => {
+                        "the remote service asks for a client certificate, and this proxy has none configured or the one it presented was not accepted"
+                    }
+                    (Mode::Inbound, "client_cert") => {
+                        "the application behind this proxy asks for a client certificate, and this proxy has none configured or the one it presented was not accepted"
+                    }
                     (Mode::Outbound, "tls") if self.upstream_must_be_post_quantum => {
                         "the remote service could not be reached over TLS with post-quantum key exchange, which this proxy is set to require; it may not offer it, or its certificate may not be trusted"
                     }
@@ -407,26 +415,51 @@ fn set(headers: &mut HeaderMap, name: &'static str, value: &str) {
 }
 
 /// True when `failure` or anything in its source chain is a `T`.
+fn caused_by<T: StdError + 'static>(failure: &(dyn StdError + 'static)) -> bool {
+    cause::<T>(failure).is_some()
+}
+
+/// The first `T` in `failure` or its source chain.
 ///
 /// An `io::Error` that wraps another error does not expose it through `source()`,
 /// so that wrapper is looked into explicitly. TLS failures arrive that way.
-fn caused_by<T: StdError + 'static>(failure: &(dyn StdError + 'static)) -> bool {
+fn cause<'a, T: StdError + 'static>(failure: &'a (dyn StdError + 'static)) -> Option<&'a T> {
     let mut current = Some(failure);
     while let Some(error) = current {
-        if error.is::<T>() {
-            return true;
+        if let Some(found) = error.downcast_ref::<T>() {
+            return Some(found);
         }
         let wrapped = error
             .downcast_ref::<std::io::Error>()
             .and_then(std::io::Error::get_ref);
         if let Some(inner) = wrapped {
-            if caused_by::<T>(inner) {
-                return true;
+            let inner: &(dyn StdError + 'static) = inner;
+            if let Some(found) = cause::<T>(inner) {
+                return Some(found);
             }
         }
         current = error.source();
     }
-    false
+    None
+}
+
+/// True when the upstream ended the connection with an alert about the
+/// certificate this proxy presented as a client, or about its not presenting one.
+fn refused_as_client(error: &rustls::Error) -> bool {
+    use rustls::AlertDescription as Alert;
+    matches!(
+        error,
+        rustls::Error::AlertReceived(
+            Alert::CertificateRequired
+                | Alert::BadCertificate
+                | Alert::UnsupportedCertificate
+                | Alert::CertificateRevoked
+                | Alert::CertificateExpired
+                | Alert::CertificateUnknown
+                | Alert::UnknownCA
+                | Alert::AccessDenied
+        )
+    )
 }
 
 fn too_large() -> Response<ProxyBody> {

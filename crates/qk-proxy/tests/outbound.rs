@@ -15,10 +15,11 @@ async fn outbound(upstream: &Echo, pki: &Pki, policy: Policy) -> Running {
         upstream: Upstream::parse(&format!("https://127.0.0.1:{}", upstream.addr.port())).unwrap(),
         policy,
         cert: CertSource::None,
+        client_ca: None,
         admin_listen: "127.0.0.1:0".parse().unwrap(),
         upstream_tls: UpstreamTls {
             ca: Some(pki.ca.clone()),
-            pin: None,
+            ..UpstreamTls::default()
         },
         limits: Limits::default(),
     };

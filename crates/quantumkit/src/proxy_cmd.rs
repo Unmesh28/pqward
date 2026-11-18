@@ -25,6 +25,9 @@ pub async fn proxy(flags: ProxyFlags) -> ExitCode {
     if let CertSource::Files { key, .. } = &config.cert {
         warnings.extend(key_file_warnings(key));
     }
+    if let Some(key) = &config.upstream_tls.client_key {
+        warnings.extend(key_file_warnings(key));
+    }
 
     // Logging is ready before the first connection can arrive: every connection,
     // classical ones above all, must leave a log line.
@@ -46,6 +49,7 @@ pub async fn proxy(flags: ProxyFlags) -> ExitCode {
         listen = %running.addr,
         admin = %running.admin_addr,
         policy = %running.policy(),
+        client_certificates = if config.client_ca.is_some() { "required" } else { "not asked for" },
         upstream = %config.upstream.url(),
         upstream_leg = %running.upstream_leg(),
         "proxy started"

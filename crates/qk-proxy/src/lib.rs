@@ -28,7 +28,8 @@ pub use metrics::{parse_snapshot, Metrics, Snapshot};
 pub use pin::spki_pin;
 pub use server::{start, Running, StartError};
 pub use tls::{
-    certificate_expiry, dev_certificate_der, key_file_warnings, server_config, TlsError,
+    certificate_expiry, check_client_ca, dev_certificate_der, key_file_warnings, server_config,
+    TlsError,
 };
 
 /// Make one real TLS handshake to an `https` upstream, with the trust the

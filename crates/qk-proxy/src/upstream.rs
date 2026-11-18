@@ -14,11 +14,13 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use qk_core::{Group, TlsVersion};
+use rustls::client::WantsClientCert;
 use rustls::crypto::aws_lc_rs;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ProtocolVersion, RootCertStore};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::{ClientConfig, ConfigBuilder, ProtocolVersion, RootCertStore};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
@@ -68,7 +70,7 @@ pub(crate) fn tls_client_config(
         .map_err(|error| format!("TLS setup failed: {error}"))?;
 
     if let Some(pin) = &trust.pin {
-        return Ok(pin::pinned(builder, pin, algorithms)?.with_no_client_auth());
+        return with_identity(pin::pinned(builder, pin, algorithms)?, trust);
     }
     let roots = match &trust.ca {
         None => RootCertStore {
@@ -94,7 +96,45 @@ pub(crate) fn tls_client_config(
             roots
         }
     };
-    Ok(builder.with_root_certificates(roots).with_no_client_auth())
+    with_identity(builder.with_root_certificates(roots), trust)
+}
+
+/// Finish a client configuration: with the certificate to present to an upstream
+/// that asks for one, if the configuration names one.
+fn with_identity(
+    builder: ConfigBuilder<ClientConfig, WantsClientCert>,
+    trust: &UpstreamTls,
+) -> Result<ClientConfig, String> {
+    let (Some(cert), Some(key)) = (&trust.client_cert, &trust.client_key) else {
+        return Ok(builder.with_no_client_auth());
+    };
+    let unreadable = |error: &dyn std::fmt::Display| {
+        format!(
+            "upstream_tls.client_cert: cannot read {}: {error}",
+            cert.display()
+        )
+    };
+    let chain = CertificateDer::pem_file_iter(cert)
+        .map_err(|error| unreadable(&error))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| unreadable(&error))?;
+    if chain.is_empty() {
+        return Err(format!(
+            "upstream_tls.client_cert: {} contains no certificate",
+            cert.display()
+        ));
+    }
+    // The PEM reader's error is not shown: nothing derived from the contents of
+    // a key file belongs in a message.
+    let key_der = PrivateKeyDer::from_pem_file(key).map_err(|_| {
+        format!(
+            "upstream_tls.client_key: cannot read a private key from {}",
+            key.display()
+        )
+    })?;
+    builder.with_client_auth_cert(chain, key_der).map_err(|error| {
+        format!("upstream_tls.client_key: the private key cannot be used with this certificate ({error})")
+    })
 }
 
 /// The HTTP client used for every forwarded request.
@@ -127,6 +167,10 @@ pub(crate) fn client(
 
 /// Longest a single observation of the upstream leg may take.
 const OBSERVE_LIMIT: Duration = Duration::from_secs(5);
+/// Bounds on how long an observation waits to hear whether the upstream accepted
+/// the proxy as a client, once the handshake has finished on the proxy's side.
+const VERDICT_WAIT: std::ops::RangeInclusive<Duration> =
+    Duration::from_millis(100)..=Duration::from_secs(1);
 
 /// What one TLS connection to the upstream negotiated.
 pub(crate) struct Observation {
@@ -170,7 +214,18 @@ pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<Observation> {
         let stream = TcpStream::connect(address).await.ok()?;
         TlsConnector::from(tls).connect(name, stream).await.ok()
     };
-    let stream = tokio::time::timeout(limit, handshake).await.ok()??;
+    let started = tokio::time::Instant::now();
+    let mut stream = tokio::time::timeout(limit, handshake).await.ok()??;
+    // In TLS 1.3 the handshake is finished on this side before the upstream has
+    // looked at the certificate the proxy presented, or noticed it presented none.
+    // An upstream that refuses says so at once, so wait about as long as the
+    // handshake took. Calling the leg verified when every request over it would
+    // be refused would be a false statement.
+    let wait = (started.elapsed() * 2).clamp(*VERDICT_WAIT.start(), *VERDICT_WAIT.end());
+    let mut first = [0u8; 1];
+    if let Ok(Err(_) | Ok(0)) = tokio::time::timeout(wait, stream.read(&mut first)).await {
+        return None;
+    }
     let (_, session) = stream.get_ref();
     let version = match session.protocol_version()? {
         ProtocolVersion::TLSv1_3 => TlsVersion::Tls13,

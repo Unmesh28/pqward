@@ -39,6 +39,11 @@ pub struct ProxyFlags {
     #[arg(long, conflicts_with_all = ["cert", "key"])]
     pub dev_cert: bool,
 
+    /// Inbound: accept only clients that present a certificate issued by an
+    /// authority in this PEM file, such as the `ca.pem` made by `pki init`.
+    #[arg(long, value_name = "PATH", conflicts_with = "outbound")]
+    pub client_ca: Option<PathBuf>,
+
     /// `prefer` accepts older clients and counts them; `require` turns them away.
     #[arg(long, value_name = "POLICY")]
     pub policy: Option<Policy>,
@@ -54,6 +59,14 @@ pub struct ProxyFlags {
     /// Trust only this public key for an https:// upstream: sha256:<64 hex>.
     #[arg(long, value_name = "PIN")]
     pub upstream_pin: Option<String>,
+
+    /// A certificate to present to an https:// upstream that asks for one, PEM.
+    #[arg(long, value_name = "PATH", requires = "upstream_client_key")]
+    pub upstream_client_cert: Option<PathBuf>,
+
+    /// Private key for the upstream client certificate, PEM.
+    #[arg(long, value_name = "PATH", requires = "upstream_client_cert")]
+    pub upstream_client_key: Option<PathBuf>,
 }
 
 impl ProxyFlags {
@@ -76,11 +89,14 @@ impl ProxyFlags {
             cert: self.cert.clone(),
             key: self.key.clone(),
             dev_cert: self.dev_cert.then_some(true),
+            client_ca: self.client_ca.clone(),
             admin_listen: self.admin_listen,
             ..Settings::default()
         };
         from_flags.upstream_tls.ca = self.upstream_ca.clone();
         from_flags.upstream_tls.pin = self.upstream_pin.clone();
+        from_flags.upstream_tls.client_cert = self.upstream_client_cert.clone();
+        from_flags.upstream_tls.client_key = self.upstream_client_key.clone();
         from_file
             .overlay(from_flags)
             .build()
