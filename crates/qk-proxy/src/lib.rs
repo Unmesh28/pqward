@@ -1,0 +1,11 @@
+//! A TLS-terminating reverse proxy that offers post-quantum key exchange to clients
+//! of an application that cannot be upgraded itself.
+//!
+//! The proxy sees plaintext at its termination point. Its two legs, client to proxy
+//! and proxy to upstream, are separate connections and are reported separately.
+
+mod config;
+
+pub use config::{
+    CertSource, ConfigError, Limits, Policy, ProxyConfig, Scheme, Settings, Upstream, UpstreamTls,
+};

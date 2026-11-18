@@ -9,19 +9,31 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 assert_cmd = "2"
+aws-lc-rs = "1"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "client-legacy", "http1", "http2"] }
 idna = "1"
 qk-core = { path = "crates/qk-core", version = "0.1.0" }
+qk-proxy = { path = "crates/qk-proxy", version = "0.1.0" }
 qk-scan = { path = "crates/qk-scan", version = "0.1.0" }
 qk-testpeer = { path = "crates/qk-testpeer", version = "0.1.0" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "sync", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
 webpki-roots = "1"
 x509-parser = "0.18"
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

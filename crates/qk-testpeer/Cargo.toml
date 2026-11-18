@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen.workspace = true
 rustls.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

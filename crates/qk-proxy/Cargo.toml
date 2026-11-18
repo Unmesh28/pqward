@@ -1,0 +1,16 @@
+[package]
+name = "qk-proxy"
+description = "TLS-terminating reverse proxy with post-quantum key exchange policies, for QuantumKit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+http.workspace = true
+qk-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
