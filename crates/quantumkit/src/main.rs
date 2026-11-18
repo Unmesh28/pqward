@@ -1,8 +1,12 @@
 //! `quantumkit`: see, fix and prove post-quantum protection.
 
+mod flags;
+mod logging;
+mod proxy_cmd;
 mod render;
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -10,9 +14,11 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use qk_scan::{parse_list, scan_targets, ScanOptions, Target};
 
+use crate::flags::ProxyFlags;
+
 /// Exit code for a command line or input QuantumKit could not use. Scan results
 /// use 0, 1 and 2, so this must not collide with them.
-const EXIT_USAGE: u8 = 64;
+pub(crate) const EXIT_USAGE: u8 = 64;
 
 #[derive(Parser)]
 #[command(name = "quantumkit", version, about)]
@@ -28,6 +34,20 @@ enum Command {
     /// Exit codes: 0 every target is protected; 1 at least one is not protected;
     /// 2 none is unprotected but at least one could not be assessed; 64 bad usage.
     Scan(ScanArgs),
+
+    /// Put post-quantum key exchange in front of an application that cannot be upgraded.
+    ///
+    /// The proxy terminates TLS and forwards plain HTTP requests to one upstream.
+    /// It sees the traffic in the clear, and the connection to the upstream is a
+    /// separate one that it reports separately. SIGHUP reloads the configuration.
+    Proxy(ProxyFlags),
+
+    /// Ask a running proxy's admin port whether it is healthy. Exit 0 if so, 1 if not.
+    Healthcheck {
+        /// The proxy's admin address.
+        #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:9090")]
+        admin: SocketAddr,
+    },
 }
 
 #[derive(Args)]
@@ -68,6 +88,8 @@ async fn main() -> ExitCode {
     };
     match cli.command {
         Command::Scan(args) => scan(args).await,
+        Command::Proxy(flags) => proxy_cmd::proxy(flags).await,
+        Command::Healthcheck { admin } => proxy_cmd::healthcheck(admin),
     }
 }
 
