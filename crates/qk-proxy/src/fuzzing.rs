@@ -19,7 +19,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Runtime;
 
-use crate::config::{Scheme, Upstream};
+use crate::config::{Mode, Scheme, Upstream};
 use crate::forward::prepare;
 
 const UPSTREAM_HOST: &str = "127.0.0.1";
@@ -49,7 +49,7 @@ pub fn request(bytes: &[u8]) {
             };
             let peer = SocketAddr::from(([192, 0, 2, 1], 5555));
             let (mut parts, _body) = request.into_parts();
-            if prepare(&upstream, &mut parts, peer).is_ok() {
+            if prepare(&upstream, Mode::Inbound, &mut parts, peer).is_ok() {
                 check(&parts);
             }
             async { Ok::<_, Infallible>(Response::new(Empty::<Bytes>::new())) }

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use qk_core::{Protection, ScanReport, UnknownReason, SCHEMA_VERSION};
 use qk_proxy::{
     certificate_expiry, key_file_warnings, observe_upstream, parse_snapshot, server_config,
-    spki_pin, CertSource, Policy, ProxyConfig, Scheme,
+    spki_pin, CertSource, Mode, Policy, ProxyConfig, Scheme,
 };
 use qk_scan::{probe, scan_target, Offer, ProbeOptions, ProbeResult, ScanOptions, Target};
 
@@ -93,7 +93,8 @@ async fn run_checks(flags: &ProxyFlags, report: &mut Report) -> Option<String> {
     report.add(
         Level::Ok,
         format!(
-            "configuration is valid: policy `{}`, forwarding to {}",
+            "configuration is valid: mode `{}`, policy `{}`, forwarding to {}",
+            config.mode,
             config.policy,
             config.upstream.url()
         ),
@@ -102,6 +103,12 @@ async fn run_checks(flags: &ProxyFlags, report: &mut Report) -> Option<String> {
         report.add(Level::Warn, warning);
     }
 
+    if config.mode == Mode::Outbound {
+        check_upstream(&config, report).await;
+        check_outbound_traffic(&config, report);
+        check_outbound_listener(&config, report).await;
+        return None;
+    }
     check_certificate(&config, report);
     check_upstream(&config, report).await;
     // Counters are read before the listener is scanned, so the report describes
@@ -181,6 +188,13 @@ async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
 
     if let Some(leg) = observe_upstream(config).await {
         report.add(Level::Ok, format!("upstream {url} is reachable: {leg}"));
+        // In outbound mode this leg is the one the policy is about.
+        if config.mode == Mode::Outbound && !leg.contains("MLKEM") {
+            report.add(
+                Level::Warn,
+                "the upstream connection uses classical key exchange: the remote service does not offer a post-quantum one, so this traffic is not protected against later decryption",
+            );
+        }
         return;
     }
     // The proxy's own handshake failed. Look again with the scan probe, which
@@ -193,6 +207,22 @@ async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
         timeout: CHECK_TIMEOUT,
         fetch_server_header: false,
     };
+    let must_be_post_quantum = config.mode == Mode::Outbound && config.policy == Policy::Require;
+    if must_be_post_quantum {
+        let post_quantum = probe(&target, Offer::PostQuantumOnly, &options).await;
+        let classical = probe(&target, Offer::ClassicalOnly, &options).await;
+        if !matches!(post_quantum, ProbeResult::Connected(_))
+            && matches!(classical, ProbeResult::Connected(_))
+        {
+            report.add(
+                Level::Fail,
+                format!(
+                    "upstream {url} does not offer post-quantum key exchange. With policy `require` every request to it would fail. Use `prefer`, or ask the service's operator to enable X25519MLKEM768"
+                ),
+            );
+            return;
+        }
+    }
     let text = match probe(&target, Offer::Default, &options).await {
         ProbeResult::Connected(connected) => {
             let problem = connected
@@ -268,6 +298,53 @@ async fn check_listener(config: &ProxyConfig, report: &mut Report) -> Option<Str
         schema_version: SCHEMA_VERSION,
         targets: vec![scan],
     }))
+}
+
+/// Outbound mode: is anything listening where the application will connect?
+async fn check_outbound_listener(config: &ProxyConfig, report: &mut Report) {
+    let connect =
+        tokio::time::timeout(CHECK_TIMEOUT, tokio::net::TcpStream::connect(config.listen));
+    match connect.await {
+        Ok(Ok(_)) => report.add(
+            Level::Ok,
+            format!("the proxy is accepting connections on {}", config.listen),
+        ),
+        _ => report.add(
+            Level::Warn,
+            format!(
+                "the proxy is not running on {}: nothing answered",
+                config.listen
+            ),
+        ),
+    }
+}
+
+/// Outbound mode: how the connections to the remote service have gone so far.
+fn check_outbound_traffic(config: &ProxyConfig, report: &mut Report) {
+    let Ok(response) = fetch(config.admin_listen, "/metrics") else {
+        report.add(
+            Level::Warn,
+            format!(
+                "the admin port {} is not answering, so traffic counts are not available",
+                config.admin_listen
+            ),
+        );
+        return;
+    };
+    let counts = parse_snapshot(&response);
+    report.add(
+        Level::Ok,
+        format!(
+            "{} connections to the upstream since start: {} with classical key exchange",
+            counts.upstream_total, counts.upstream_classical
+        ),
+    );
+    if config.policy == Policy::Prefer && counts.upstream_classical > 0 {
+        report.add(
+            Level::Warn,
+            "switching to `require` would stop requests to this upstream until it offers post-quantum key exchange",
+        );
+    }
 }
 
 /// Read the running proxy's counters and say what switching to `require` would do.

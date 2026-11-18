@@ -13,6 +13,7 @@ type HandshakeKey = (String, String, bool);
 #[derive(Debug, Default)]
 pub struct Metrics {
     handshakes: Mutex<BTreeMap<HandshakeKey, u64>>,
+    upstream_handshakes: Mutex<BTreeMap<HandshakeKey, u64>>,
     handshake_failures: Mutex<BTreeMap<String, u64>>,
     upstream_errors: Mutex<BTreeMap<String, u64>>,
     active: AtomicU64,
@@ -30,6 +31,10 @@ pub struct Snapshot {
     pub classical: u64,
     /// Handshakes that did not complete.
     pub failures: u64,
+    /// TLS connections made to the upstream.
+    pub upstream_total: u64,
+    /// Of those, the ones without post-quantum key exchange.
+    pub upstream_classical: u64,
 }
 
 /// A poisoned lock only means another thread panicked mid-update; the counts are
@@ -48,6 +53,15 @@ impl Metrics {
             None => ("unknown".to_string(), tls.to_string(), false),
         };
         *locked(&self.handshakes).entry(key).or_default() += 1;
+    }
+
+    /// Record a TLS connection made to the upstream.
+    pub fn upstream_handshake(&self, group: Option<&Group>, tls: TlsVersion) {
+        let key = match group {
+            Some(group) => (group.name.clone(), tls.to_string(), group.is_post_quantum()),
+            None => ("unknown".to_string(), tls.to_string(), false),
+        };
+        *locked(&self.upstream_handshakes).entry(key).or_default() += 1;
     }
 
     pub fn handshake_failure(&self, reason: &str) {
@@ -89,15 +103,21 @@ impl Metrics {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let handshakes = locked(&self.handshakes);
-        Snapshot {
-            total: handshakes.values().sum(),
-            classical: handshakes
+        let classical = |handshakes: &BTreeMap<HandshakeKey, u64>| -> u64 {
+            handshakes
                 .iter()
                 .filter(|((_, _, post_quantum), _)| !post_quantum)
                 .map(|(_, count)| count)
-                .sum(),
+                .sum()
+        };
+        let handshakes = locked(&self.handshakes);
+        let upstream = locked(&self.upstream_handshakes);
+        Snapshot {
+            total: handshakes.values().sum(),
+            classical: classical(&handshakes),
             failures: locked(&self.handshake_failures).values().sum(),
+            upstream_total: upstream.values().sum(),
+            upstream_classical: classical(&upstream),
         }
     }
 
@@ -110,6 +130,16 @@ impl Metrics {
             let _ = writeln!(
                 out,
                 "quantumkit_handshakes_total{{group=\"{}\",tls=\"{}\",post_quantum=\"{post_quantum}\"}} {count}",
+                escape(group),
+                escape(tls)
+            );
+        }
+        let _ = writeln!(out, "# HELP quantumkit_upstream_handshakes_total TLS connections made to the upstream by negotiated key exchange.");
+        let _ = writeln!(out, "# TYPE quantumkit_upstream_handshakes_total counter");
+        for ((group, tls, post_quantum), count) in locked(&self.upstream_handshakes).iter() {
+            let _ = writeln!(
+                out,
+                "quantumkit_upstream_handshakes_total{{group=\"{}\",tls=\"{}\",post_quantum=\"{post_quantum}\"}} {count}",
                 escape(group),
                 escape(tls)
             );
@@ -195,10 +225,16 @@ pub fn parse_snapshot(text: &str) -> Snapshot {
         let Ok(count) = value.parse::<u64>() else {
             continue;
         };
+        let classical = series.contains("post_quantum=\"false\"");
         if series.starts_with("quantumkit_handshakes_total{") {
             snapshot.total = snapshot.total.saturating_add(count);
-            if series.contains("post_quantum=\"false\"") {
+            if classical {
                 snapshot.classical = snapshot.classical.saturating_add(count);
+            }
+        } else if series.starts_with("quantumkit_upstream_handshakes_total{") {
+            snapshot.upstream_total = snapshot.upstream_total.saturating_add(count);
+            if classical {
+                snapshot.upstream_classical = snapshot.upstream_classical.saturating_add(count);
             }
         } else if series.starts_with("quantumkit_handshake_failures_total{") {
             snapshot.failures = snapshot.failures.saturating_add(count);
@@ -273,7 +309,9 @@ mod tests {
             Snapshot {
                 total: 3,
                 classical: 1,
-                failures: 1
+                failures: 1,
+                upstream_total: 0,
+                upstream_classical: 0,
             }
         );
     }

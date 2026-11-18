@@ -42,6 +42,7 @@ pub async fn proxy(flags: ProxyFlags) -> ExitCode {
     }
     tracing::info!(
         event = "started",
+        mode = %config.mode,
         listen = %running.addr,
         admin = %running.admin_addr,
         policy = %running.policy(),

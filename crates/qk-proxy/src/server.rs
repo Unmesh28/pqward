@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use tokio_rustls::LazyConfigAcceptor;
 
 use crate::admin::serve_admin;
-use crate::config::{Policy, ProxyConfig};
+use crate::config::{Mode, Policy, ProxyConfig};
 use crate::forward::Forwarder;
 use crate::metrics::Metrics;
 use crate::tls::{ListenerTls, TlsError};
@@ -57,7 +57,8 @@ pub enum StartError {
 
 /// State shared by every connection.
 struct Shared {
-    tls: RwLock<Arc<ListenerTls>>,
+    /// `None` in outbound mode, where the listener is plain HTTP.
+    tls: Option<RwLock<Arc<ListenerTls>>>,
     upstream_leg: RwLock<String>,
     forwarder: Forwarder,
     metrics: Arc<Metrics>,
@@ -79,8 +80,12 @@ pub struct Running {
 
 /// Start a proxy. Fails before accepting anything if the configuration cannot be honoured.
 pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
-    let tls = ListenerTls::new(config.policy, &config.cert)?;
-    let client = upstream::client(&config).map_err(StartError::Upstream)?;
+    let tls = match config.mode {
+        Mode::Inbound => Some(ListenerTls::new(config.policy, &config.cert)?),
+        Mode::Outbound => None,
+    };
+    let metrics = Arc::new(Metrics::default());
+    let client = upstream::client(&config, metrics.clone()).map_err(StartError::Upstream)?;
 
     let bind = |what: &'static str, addr: SocketAddr| async move {
         TcpListener::bind(addr)
@@ -103,13 +108,14 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     let addr = local(&listener, "clients", config.listen)?;
     let admin_addr = local(&admin_listener, "the admin port", config.admin_listen)?;
 
-    let metrics = Arc::new(Metrics::default());
     let shared = Arc::new(Shared {
-        tls: RwLock::new(Arc::new(tls)),
+        tls: tls.map(|tls| RwLock::new(Arc::new(tls))),
         upstream_leg: RwLock::new(upstream::initial_leg(&config)),
         forwarder: Forwarder {
             client,
             upstream: config.upstream.clone(),
+            mode: config.mode,
+            upstream_must_be_post_quantum: upstream::upstream_must_be_post_quantum(&config),
             limits: config.limits.clone(),
             metrics: metrics.clone(),
             in_flight: Arc::new(Semaphore::new(config.limits.max_in_flight)),
@@ -179,7 +185,10 @@ impl Running {
 
     /// The policy currently enforced.
     pub fn policy(&self) -> Policy {
-        read(&self.shared.tls).policy
+        match &self.shared.tls {
+            Some(tls) => read(tls).policy,
+            None => self.shared.config.policy,
+        }
     }
 
     /// Apply a new certificate and policy without dropping connections.
@@ -189,7 +198,8 @@ impl Running {
     /// Addresses, the upstream and limits cannot change while running.
     pub fn reload(&self, config: &ProxyConfig) -> Result<(), StartError> {
         let current = &self.shared.config;
-        let fixed_parts_differ = config.listen != current.listen
+        let fixed_parts_differ = config.mode != current.mode
+            || config.listen != current.listen
             || config.admin_listen != current.admin_listen
             || config.upstream != current.upstream
             || config.upstream_tls != current.upstream_tls
@@ -200,8 +210,14 @@ impl Running {
                     .to_string(),
             ));
         }
+        let Some(listener_tls) = &self.shared.tls else {
+            return Err(StartError::Reload(
+                "outbound mode has no certificate to reload; a policy change needs a restart"
+                    .to_string(),
+            ));
+        };
         let tls = ListenerTls::new(config.policy, &config.cert)?;
-        *write(&self.shared.tls) = Arc::new(tls);
+        *write(listener_tls) = Arc::new(tls);
         tracing::info!(event = "reloaded", policy = %config.policy, "configuration reloaded");
         Ok(())
     }
@@ -423,20 +439,24 @@ async fn serve(
     client: SocketAddr,
     shared: Arc<Shared>,
     builder: auto::Builder<TokioExecutor>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) {
     let _open = OpenConnection::new(shared.metrics.clone());
-    let limits = shared.config.limits.clone();
+    let Some(listener_tls) = &shared.tls else {
+        // Outbound mode: the application speaks plain HTTP on loopback.
+        return serve_http(stream, client, shared.clone(), builder, stop).await;
+    };
     // One snapshot of policy and settings for the whole handshake, so a reload in
     // the middle cannot pair one policy with another's configuration.
-    let tls_state = read(&shared.tls).clone();
+    let tls_state = read(listener_tls).clone();
 
     let handshake = async {
         let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
         let config = tls_state.select(start.client_hello().named_groups());
         start.into_stream(config).await
     };
-    let tls = match tokio::time::timeout(limits.handshake_timeout, handshake).await {
+    let handshake_timeout = shared.config.limits.handshake_timeout;
+    let tls = match tokio::time::timeout(handshake_timeout, handshake).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
             return handshake_failed(&shared, client, tls_state.policy, failure_reason(&error))
@@ -463,7 +483,20 @@ async fn serve(
         upstream = %*read(&shared.upstream_leg),
         "client connected"
     );
+    serve_http(tls, client, shared.clone(), builder, stop).await;
+}
 
+/// Serve HTTP on an established stream, with the idle and no-progress limits.
+async fn serve_http<S>(
+    stream: S,
+    client: SocketAddr,
+    shared: Arc<Shared>,
+    builder: auto::Builder<TokioExecutor>,
+    mut stop: watch::Receiver<bool>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let limits = shared.config.limits.clone();
     let activity = Arc::new(Activity::new());
     let for_requests = activity.clone();
     let service = service_fn(move |request| {
@@ -476,7 +509,7 @@ async fn serve(
         }
     });
     let io = TokioIo::new(Watched {
-        inner: tls,
+        inner: stream,
         activity: activity.clone(),
     });
     let connection = builder.serve_connection(io, service);

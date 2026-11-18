@@ -15,7 +15,7 @@ use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
 
 use crate::body::{Holding, Tracked};
-use crate::config::{Limits, Scheme, Upstream};
+use crate::config::{Limits, Mode, Scheme, Upstream};
 use crate::metrics::Metrics;
 use crate::upstream::UpstreamClient;
 
@@ -38,6 +38,9 @@ const HOP_BY_HOP: [&str; 9] = [
 pub(crate) struct Forwarder {
     pub(crate) client: UpstreamClient,
     pub(crate) upstream: Upstream,
+    pub(crate) mode: Mode,
+    /// Outbound `require`: the upstream leg offers post-quantum key exchange only.
+    pub(crate) upstream_must_be_post_quantum: bool,
     pub(crate) limits: Limits,
     pub(crate) metrics: Arc<Metrics>,
     /// One permit per request being forwarded, across all client connections.
@@ -73,7 +76,7 @@ impl Forwarder {
         }
 
         let (mut parts, body) = request.into_parts();
-        if let Err(status) = prepare(&self.upstream, &mut parts, client) {
+        if let Err(status) = prepare(&self.upstream, self.mode, &mut parts, client) {
             return error(status, "this request cannot be forwarded as it is written");
         }
 
@@ -117,10 +120,17 @@ impl Forwarder {
                 };
                 self.metrics.upstream_error(kind);
                 tracing::warn!(event = "upstream_error", kind, "upstream request failed");
-                error(
-                    StatusCode::BAD_GATEWAY,
-                    "the application behind this proxy did not answer",
-                )
+                let message = match (self.mode, kind) {
+                    (Mode::Outbound, "tls") if self.upstream_must_be_post_quantum => {
+                        "the remote service could not be reached over TLS with post-quantum key exchange, which this proxy is set to require; it may not offer it, or its certificate may not be trusted"
+                    }
+                    (Mode::Outbound, "tls") => {
+                        "the remote service's TLS connection or certificate was not accepted"
+                    }
+                    (Mode::Outbound, _) => "the remote service did not answer",
+                    (Mode::Inbound, _) => "the application behind this proxy did not answer",
+                };
+                error(StatusCode::BAD_GATEWAY, message)
             }
             Some(Ok(response)) => {
                 let (mut parts, body) = response.into_parts();
@@ -152,6 +162,7 @@ async fn until(deadline: Option<Instant>) {
 /// decided here: where the request goes, which host it is for, and who sent it.
 pub(crate) fn prepare(
     upstream: &Upstream,
+    mode: Mode,
     parts: &mut Parts,
     client: SocketAddr,
 ) -> Result<(), StatusCode> {
@@ -165,20 +176,6 @@ pub(crate) fn prepare(
         .ok_or(StatusCode::BAD_REQUEST)?
         .to_string();
 
-    // Exactly one host, in plain visible ASCII, or none at all.
-    let mut hosts = parts.headers.get_all(HOST).iter();
-    let host = match (hosts.next(), hosts.next()) {
-        (Some(_), Some(_)) => return Err(StatusCode::BAD_REQUEST),
-        (Some(value), None) => {
-            let host = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
-            if host.is_empty() || !host.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-            Some(host.to_string())
-        }
-        (None, _) => parts.uri.authority().map(|a| a.as_str().to_string()),
-    };
-
     let scheme = match upstream.scheme {
         Scheme::Http => "http",
         Scheme::Https => "https",
@@ -190,10 +187,36 @@ pub(crate) fn prepare(
         .build()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
 
-    strip_hop_by_hop(&mut parts.headers);
-    strip_client_identity(&mut parts.headers);
-    join_cookies(&mut parts.headers);
-    set_forwarding_headers(&mut parts.headers, client, host.as_deref());
+    match mode {
+        Mode::Inbound => {
+            // Exactly one host, in plain visible ASCII, or none at all.
+            let mut hosts = parts.headers.get_all(HOST).iter();
+            let host = match (hosts.next(), hosts.next()) {
+                (Some(_), Some(_)) => return Err(StatusCode::BAD_REQUEST),
+                (Some(value), None) => {
+                    let host = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+                    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_graphic()) {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    Some(host.to_string())
+                }
+                (None, _) => parts.uri.authority().map(|a| a.as_str().to_string()),
+            };
+            strip_hop_by_hop(&mut parts.headers);
+            strip_client_identity(&mut parts.headers);
+            join_cookies(&mut parts.headers);
+            set_forwarding_headers(&mut parts.headers, client, host.as_deref());
+        }
+        Mode::Outbound => {
+            // The application on this machine is the client of the remote service
+            // and is trusted: its headers pass. The host it used to reach this
+            // proxy is replaced by the remote service's own, and nothing is added
+            // that would tell the remote service about the local side.
+            strip_hop_by_hop(&mut parts.headers);
+            join_cookies(&mut parts.headers);
+            set(&mut parts.headers, "host", &upstream.host_header());
+        }
+    }
     parts.uri = uri;
     parts.version = Version::HTTP_11;
     Ok(())
@@ -343,7 +366,12 @@ mod tests {
             request = request.header(*name, *value);
         }
         let (mut parts, ()) = request.body(()).unwrap().into_parts();
-        prepare(&upstream(), &mut parts, "192.0.2.1:5555".parse().unwrap())?;
+        prepare(
+            &upstream(),
+            Mode::Inbound,
+            &mut parts,
+            "192.0.2.1:5555".parse().unwrap(),
+        )?;
         Ok(parts)
     }
 

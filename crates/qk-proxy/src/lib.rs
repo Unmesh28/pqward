@@ -7,6 +7,7 @@
 mod admin;
 mod body;
 mod config;
+mod connector;
 mod forward;
 #[doc(hidden)]
 pub mod fuzzing;
@@ -18,7 +19,8 @@ mod upstream;
 
 pub use admin::serve_admin;
 pub use config::{
-    CertSource, ConfigError, Limits, Policy, ProxyConfig, Scheme, Settings, Upstream, UpstreamTls,
+    CertSource, ConfigError, Limits, Mode, Policy, ProxyConfig, Scheme, Settings, Upstream,
+    UpstreamTls,
 };
 pub use metrics::{parse_snapshot, Metrics, Snapshot};
 pub use pin::spki_pin;

@@ -56,6 +56,26 @@ impl FromStr for Policy {
     }
 }
 
+/// Which side of the proxy speaks TLS to the outside world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Clients connect to the proxy over TLS; it forwards to an application.
+    Inbound,
+    /// An application on this machine connects to the proxy in plain HTTP; the
+    /// proxy makes the TLS connection out to a remote service.
+    Outbound,
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Mode::Inbound => "inbound",
+            Mode::Outbound => "outbound",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     Http,
@@ -129,6 +149,24 @@ impl Upstream {
         }
     }
 
+    /// The `Host` header a client of the upstream sends: the port is left out
+    /// when it is the scheme's default.
+    pub fn host_header(&self) -> String {
+        let default_port = match self.scheme {
+            Scheme::Http => 80,
+            Scheme::Https => 443,
+        };
+        if self.port == default_port {
+            if self.host.contains(':') {
+                format!("[{}]", self.host)
+            } else {
+                self.host.clone()
+            }
+        } else {
+            self.authority()
+        }
+    }
+
     /// The upstream as a URL without a path.
     pub fn url(&self) -> String {
         let scheme = match self.scheme {
@@ -148,6 +186,8 @@ pub enum CertSource {
     },
     /// A self-signed certificate made at start. For local trials only.
     Dev,
+    /// Outbound mode: the listener is plain HTTP on loopback and has no certificate.
+    None,
 }
 
 /// How an `https` upstream is trusted. With neither field set, public roots are used.
@@ -200,6 +240,7 @@ impl Default for Limits {
 /// A complete, validated proxy configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyConfig {
+    pub mode: Mode,
     pub listen: SocketAddr,
     pub upstream: Upstream,
     pub policy: Policy,
@@ -246,6 +287,7 @@ impl ProxyConfig {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub version: Option<u32>,
+    pub mode: Option<Mode>,
     pub listen: Option<SocketAddr>,
     pub upstream: Option<String>,
     pub policy: Option<Policy>,
@@ -303,6 +345,7 @@ impl Settings {
         let over_wants_dev = over.dev_cert == Some(true);
         Settings {
             version: over.version.or(self.version),
+            mode: over.mode.or(self.mode),
             listen: over.listen.or(self.listen),
             upstream: over.upstream.or(self.upstream),
             policy: over.policy.or(self.policy),
@@ -360,22 +403,49 @@ impl Settings {
         })?;
         let upstream = Upstream::parse(upstream)?;
 
-        let cert = match (self.cert, self.key, self.dev_cert.unwrap_or(false)) {
-            (Some(cert), Some(key), false) => CertSource::Files { cert, key },
-            (None, None, true) => CertSource::Dev,
-            (Some(_), Some(_), true) | (Some(_), None, true) | (None, Some(_), true) => {
+        let mode = self.mode.unwrap_or(Mode::Inbound);
+        let cert = match (mode, self.cert, self.key, self.dev_cert.unwrap_or(false)) {
+            (Mode::Outbound, None, None, false) => CertSource::None,
+            (Mode::Outbound, ..) => {
+                return Err(invalid(
+                    "cert: outbound mode takes no certificate; the application connects to it in plain HTTP on this machine",
+                ))
+            }
+            (Mode::Inbound, Some(cert), Some(key), false) => CertSource::Files { cert, key },
+            (Mode::Inbound, None, None, true) => CertSource::Dev,
+            (Mode::Inbound, Some(_), Some(_), true)
+            | (Mode::Inbound, Some(_), None, true)
+            | (Mode::Inbound, None, Some(_), true) => {
                 return Err(invalid("dev_cert: cannot be combined with cert and key"))
             }
-            (Some(_), None, false) => {
+            (Mode::Inbound, Some(_), None, false) => {
                 return Err(invalid("key: missing; `cert` needs the matching `key`"))
             }
-            (None, Some(_), false) => {
+            (Mode::Inbound, None, Some(_), false) => {
                 return Err(invalid("cert: missing; `key` needs the matching `cert`"))
             }
-            (None, None, false) => return Err(invalid(
-                "cert: missing; give `cert` and `key`, or set `dev_cert = true` for a local trial",
-            )),
+            (Mode::Inbound, None, None, false) => {
+                return Err(invalid(
+                    "cert: missing; give `cert` and `key`, or set `dev_cert = true` for a local trial",
+                ))
+            }
         };
+        let listen = self.listen.unwrap_or_else(|| match mode {
+            Mode::Inbound => SocketAddr::from(([0, 0, 0, 0], 8443)),
+            Mode::Outbound => SocketAddr::from(([127, 0, 0, 1], 8080)),
+        });
+        if mode == Mode::Outbound {
+            if !listen.ip().is_loopback() {
+                return Err(invalid(format!(
+                    "listen: outbound mode accepts plain HTTP, so it must listen on a loopback address, not {listen}"
+                )));
+            }
+            if upstream.scheme != Scheme::Https {
+                return Err(invalid(
+                    "upstream: outbound mode needs an https:// address; its purpose is the TLS connection out",
+                ));
+            }
+        }
 
         let pin = match self.upstream_tls.pin {
             None => None,
@@ -463,9 +533,8 @@ impl Settings {
         };
 
         Ok(ProxyConfig {
-            listen: self
-                .listen
-                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 8443))),
+            mode,
+            listen,
             upstream,
             policy: self.policy.unwrap_or(Policy::Prefer),
             cert,

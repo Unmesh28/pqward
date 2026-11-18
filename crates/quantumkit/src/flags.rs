@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::Args;
-use qk_proxy::{Policy, ProxyConfig, Settings};
+use qk_proxy::{Mode, Policy, ProxyConfig, Settings};
 
 #[derive(Args, Clone)]
 pub struct ProxyFlags {
@@ -13,7 +13,13 @@ pub struct ProxyFlags {
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Address to accept client connections on. Default 0.0.0.0:8443.
+    /// Outbound mode: accept plain HTTP from an application on this machine and
+    /// make the TLS connection out to a remote https:// service.
+    #[arg(long)]
+    pub outbound: bool,
+
+    /// Address to accept connections on. Default 0.0.0.0:8443, or 127.0.0.1:8080
+    /// in outbound mode.
     #[arg(long, value_name = "ADDR")]
     pub listen: Option<SocketAddr>,
 
@@ -63,6 +69,7 @@ impl ProxyFlags {
             }
         };
         let mut from_flags = Settings {
+            mode: self.outbound.then_some(Mode::Outbound),
             listen: self.listen,
             upstream: self.to.clone(),
             policy: self.policy,

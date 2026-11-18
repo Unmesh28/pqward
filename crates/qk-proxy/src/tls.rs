@@ -126,6 +126,9 @@ fn load(
     cert: &CertSource,
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), TlsError> {
     match cert {
+        CertSource::None => Err(invalid(
+            "cert: there is no certificate; outbound mode does not terminate TLS",
+        )),
         CertSource::Dev => dev_pair(),
         CertSource::Files { cert, key } => {
             let chain = read_chain(cert)?;

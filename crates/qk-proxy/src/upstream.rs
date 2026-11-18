@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use http_body_util::Limited;
 use hyper::body::Incoming;
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -23,25 +23,48 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::body::Tracked;
-use crate::config::{ProxyConfig, Scheme, UpstreamTls};
+use crate::config::{Mode, Policy, ProxyConfig, Scheme, UpstreamTls};
+use crate::connector::Observing;
+use crate::metrics::Metrics;
 use crate::pin;
 use crate::tls::{CLASSICAL, POST_QUANTUM};
 
 /// How long an idle upstream connection is kept for reuse.
 const POOL_IDLE: Duration = Duration::from_secs(30);
 
-pub(crate) type UpstreamClient = Client<HttpsConnector<HttpConnector>, Tracked<Limited<Incoming>>>;
+pub(crate) type UpstreamClient = Client<Observing, Tracked<Limited<Incoming>>>;
 
-/// TLS settings for an `https` upstream: post-quantum key exchange first, classical
-/// allowed, certificate verified against the configured trust.
-pub(crate) fn tls_client_config(trust: &UpstreamTls) -> Result<ClientConfig, String> {
+/// True when the policy governs the upstream leg and demands post-quantum key
+/// exchange there: outbound mode with `require`.
+pub(crate) fn upstream_must_be_post_quantum(config: &ProxyConfig) -> bool {
+    config.mode == Mode::Outbound && config.policy == Policy::Require
+}
+
+/// TLS settings for an `https` upstream: post-quantum key exchange first, with the
+/// certificate verified against the configured trust. Classical key exchange is
+/// offered as well unless `post_quantum_only`, in which case nothing classical is
+/// offered and TLS 1.3 is the only version, so no classical connection can be made.
+pub(crate) fn tls_client_config(
+    trust: &UpstreamTls,
+    post_quantum_only: bool,
+) -> Result<ClientConfig, String> {
+    let kx_groups = if post_quantum_only {
+        POST_QUANTUM.to_vec()
+    } else {
+        POST_QUANTUM.into_iter().chain(CLASSICAL).collect()
+    };
+    let versions: &[&'static rustls::SupportedProtocolVersion] = if post_quantum_only {
+        &[&rustls::version::TLS13]
+    } else {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
+    };
     let provider = Arc::new(CryptoProvider {
-        kx_groups: POST_QUANTUM.into_iter().chain(CLASSICAL).collect(),
+        kx_groups,
         ..aws_lc_rs::default_provider()
     });
     let algorithms = provider.signature_verification_algorithms;
     let builder = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .map_err(|error| format!("TLS setup failed: {error}"))?;
 
     if let Some(pin) = &trust.pin {
@@ -75,8 +98,11 @@ pub(crate) fn tls_client_config(trust: &UpstreamTls) -> Result<ClientConfig, Str
 }
 
 /// The HTTP client used for every forwarded request.
-pub(crate) fn client(config: &ProxyConfig) -> Result<UpstreamClient, String> {
-    let tls = tls_client_config(&config.upstream_tls)?;
+pub(crate) fn client(
+    config: &ProxyConfig,
+    metrics: Arc<Metrics>,
+) -> Result<UpstreamClient, String> {
+    let tls = tls_client_config(&config.upstream_tls, upstream_must_be_post_quantum(config))?;
     let mut http = HttpConnector::new();
     http.enforce_http(false);
     http.set_nodelay(true);
@@ -86,6 +112,11 @@ pub(crate) fn client(config: &ProxyConfig) -> Result<UpstreamClient, String> {
         .https_or_http()
         .enable_http1()
         .wrap_connector(http);
+    let connector = Observing {
+        inner: connector,
+        metrics,
+        policy: config.policy,
+    };
     Ok(Client::builder(TokioExecutor::new())
         .pool_idle_timeout(POOL_IDLE)
         .build(connector))
@@ -100,7 +131,9 @@ pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<String> {
     if config.upstream.scheme != Scheme::Https {
         return None;
     }
-    let tls = Arc::new(tls_client_config(&config.upstream_tls).ok()?);
+    let tls = Arc::new(
+        tls_client_config(&config.upstream_tls, upstream_must_be_post_quantum(config)).ok()?,
+    );
     let name = ServerName::try_from(config.upstream.host.clone()).ok()?;
     let limit = config.limits.upstream_timeout.min(OBSERVE_LIMIT);
     let address = (config.upstream.host.as_str(), config.upstream.port);

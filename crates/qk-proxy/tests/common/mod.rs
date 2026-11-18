@@ -96,7 +96,20 @@ impl Echo {
         Echo::start_on("127.0.0.1:0".parse().unwrap()).await
     }
 
+    /// An echoing upstream that speaks TLS with the test certificate.
+    pub async fn start_tls(pki: &Pki, classical_only: bool) -> Echo {
+        Echo::serve(
+            "127.0.0.1:0".parse().unwrap(),
+            Some(upstream_tls(pki, classical_only)),
+        )
+        .await
+    }
+
     pub async fn start_on(addr: SocketAddr) -> Echo {
+        Echo::serve(addr, None).await
+    }
+
+    async fn serve(addr: SocketAddr, tls: Option<tokio_rustls::TlsAcceptor>) -> Echo {
         let mut listener = None;
         for _ in 0..50 {
             match TcpListener::bind(addr).await {
@@ -122,6 +135,7 @@ impl Echo {
                 };
                 let counter = counter.clone();
                 let (current, peak_seen) = (current.clone(), peak_seen.clone());
+                let tls = tls.clone();
                 connections.spawn(async move {
                     let service = service_fn(move |request| {
                         let (counter, current, peak_seen) =
@@ -134,9 +148,17 @@ impl Echo {
                             response
                         }
                     });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
+                    let http = hyper::server::conn::http1::Builder::new();
+                    match tls {
+                        None => {
+                            let _ = http.serve_connection(TokioIo::new(stream), service).await;
+                        }
+                        Some(acceptor) => {
+                            if let Ok(stream) = acceptor.accept(stream).await {
+                                let _ = http.serve_connection(TokioIo::new(stream), service).await;
+                            }
+                        }
+                    }
                 });
             }
         });
@@ -223,6 +245,7 @@ async fn echo(
 /// A proxy configuration for tests: ephemeral ports, the test certificate.
 pub fn config(upstream: SocketAddr, pki: &Pki) -> ProxyConfig {
     ProxyConfig {
+        mode: qk_proxy::Mode::Inbound,
         listen: "127.0.0.1:0".parse().unwrap(),
         upstream: Upstream::parse(&format!("http://{upstream}")).unwrap(),
         policy: Policy::Prefer,
@@ -404,4 +427,36 @@ pub async fn drained_within(proxy: &qk_proxy::Running, limit: Duration) -> bool 
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     false
+}
+
+/// A TLS acceptor for an upstream, using the test certificate.
+fn upstream_tls(pki: &Pki, classical_only: bool) -> tokio_rustls::TlsAcceptor {
+    use rustls::pki_types::pem::PemObject;
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&pki.cert)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_file(&pki.key).unwrap();
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = if classical_only {
+        vec![kx_group::X25519, kx_group::SECP256R1]
+    } else {
+        vec![kx_group::X25519MLKEM768, kx_group::X25519]
+    };
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
+/// One plain HTTP/1.1 request over TCP; returns the whole response as text.
+pub async fn plain(addr: SocketAddr, request: &str) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response).await;
+    String::from_utf8_lossy(&response).into_owned()
 }
