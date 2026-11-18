@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use http_body_util::BodyExt;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -21,6 +22,7 @@ use tokio::time::Instant;
 use tokio_rustls::LazyConfigAcceptor;
 
 use crate::admin::serve_admin;
+use crate::body::Holding;
 use crate::config::{Mode, Policy, ProxyConfig};
 use crate::forward::Forwarder;
 use crate::metrics::Metrics;
@@ -464,8 +466,10 @@ async fn serve_http<S>(
         let slot = slot.clone();
         async move {
             let response = shared.forwarder.forward(request, client, slot).await;
-            drop(running);
-            Ok::<_, Infallible>(response)
+            // The request is in progress until its response has been sent in
+            // full, not merely until the response headers are ready. Otherwise
+            // a long download would look like an idle connection.
+            Ok::<_, Infallible>(response.map(|body| Holding::new(body, running).boxed()))
         }
     });
     let io = TokioIo::new(Watched {

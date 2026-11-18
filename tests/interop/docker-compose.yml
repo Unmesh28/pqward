@@ -80,3 +80,32 @@ services:
       - --upstream-pin=${UPSTREAM_PIN:?start the peers with tests/interop/run.sh}
     ports: ["127.0.0.1:9452:8443"]
     depends_on: [go]
+
+  # OpenSSH with its defaults, and restricted to a classical key exchange.
+  sshd:
+    build: ./sshd
+    ports: ["127.0.0.1:9422:22"]
+
+  sshd-classical:
+    build: ./sshd
+    command: ["-o", "KexAlgorithms=curve25519-sha256"]
+    ports: ["127.0.0.1:9423:22"]
+
+  # Outbound mode, used the way a sidecar is: the application shares the proxy's
+  # network namespace and reaches it on loopback in plain HTTP.
+  proxy-outbound:
+    build: *quantumkit
+    command:
+      - proxy
+      - --outbound
+      - --listen=127.0.0.1:8080
+      - --admin-listen=127.0.0.1:9090
+      - --to=https://caddy:443
+      - --upstream-pin=${UPSTREAM_PIN:?start the peers with tests/interop/run.sh}
+    depends_on: [caddy]
+
+  sidecar-app:
+    build: ./openssl-peer
+    entrypoint: ["sleep", "infinity"]
+    network_mode: "service:proxy-outbound"
+    depends_on: [proxy-outbound]

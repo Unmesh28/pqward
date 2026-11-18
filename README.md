@@ -4,8 +4,8 @@ QuantumKit tells you whether your servers are protected against a future quantum
 
 It has three parts:
 
-- `quantumkit scan` shows whether a server is protected, and what to do if it is not.
-- `quantumkit proxy` sits in front of an application that cannot be upgraded and gives its clients post-quantum key exchange.
+- `quantumkit scan` shows whether a web or SSH server is protected, and what to do if it is not. It can also write the result as a cryptographic inventory.
+- `quantumkit proxy` sits in front of an application that cannot be upgraded and gives its clients post-quantum key exchange. In outbound mode it does the same for connections the application makes to other services.
 - `quantumkit doctor` checks a proxy setup and proves, with real connections, that it works.
 
 ## Install from source
@@ -40,6 +40,32 @@ quantumkit scan --json shop.example.com   # machine-readable report
 
 QuantumKit scans only the hosts you name. It does not sweep address ranges.
 
+### SSH servers
+
+Write the target as `ssh://host` (port 22 unless you give another):
+
+```text
+$ quantumkit scan ssh://git.example.com
+ssh://git.example.com:22
+  Recorded-traffic protection   YES       post-quantum key exchange offered: mlkem768x25519-sha256 (observed)
+  Chosen by                     the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default
+  Older clients                 still get classical key exchange (observed)
+  Future-impersonation safety   NOT YET   host keys are classical: ssh-ed25519 (observed)
+                                          Nothing to do: no post-quantum host key type is standardized yet.
+```
+
+An SSH server announces what it offers before any login, so the scan needs no account: it reads the offer and disconnects. In SSH the client decides which key exchange is used, so YES means the server offers a post-quantum one, not that every client will choose it.
+
+### A cryptographic inventory
+
+`--cbom` prints what the scan observed as a CycloneDX 1.6 cryptographic bill of materials, a format other inventory and compliance tools read:
+
+```sh
+quantumkit scan --cbom --file hosts.txt > inventory.cdx.json
+```
+
+It lists each endpoint, the key exchanges, cipher and certificate algorithms seen there, and the post-quantum security category of each algorithm. The exit code is the same as without `--cbom`.
+
 ## The two questions
 
 **Recorded-traffic protection.** Someone can record your encrypted traffic today and decrypt it years from now, once a large quantum computer exists. A server answers YES when a client that offers what current browsers offer gets a post-quantum key exchange. Traffic from such clients is protected from then on. This is the urgent question, and it can be fixed today.
@@ -63,7 +89,9 @@ This makes `quantumkit scan` usable as a check in a build pipeline.
 
 ## What a scan makes
 
-For each target QuantumKit looks up the host name once and makes up to three TLS connections to one address, one after another: one offering only post-quantum key exchange, one offering what a current browser offers, and one offering only classical key exchange. On the second it also sends a single `HEAD /` request to read the `Server` header. It sends nothing else and stores nothing.
+For an SSH target QuantumKit makes one connection, sends its own identification line, reads the server's offer and disconnects.
+
+For each TLS target QuantumKit looks up the host name once and makes up to three TLS connections to one address, one after another: one offering only post-quantum key exchange, one offering what a current browser offers, and one offering only classical key exchange. On the second it also sends a single `HEAD /` request to read the `Server` header. It sends nothing else and stores nothing.
 
 ## Protect an application that cannot be upgraded
 
@@ -84,6 +112,20 @@ quantumkit doctor --listen 0.0.0.0:8443 --to http://127.0.0.1:3000 \
 ```
 
 `doctor` takes the same flags as `proxy`. It checks the certificate and its expiry, reaches the application, scans the proxy the way `scan` would, and reports how many clients still connect without post-quantum key exchange.
+
+### Protect connections your application makes
+
+Outbound mode is for the other direction: your application calls a service elsewhere, and cannot make a post-quantum connection itself. Run QuantumKit beside it and point the application at the local port:
+
+```sh
+quantumkit proxy --outbound --listen 127.0.0.1:8080 --to https://api.partner.example
+```
+
+The application sends plain HTTP to `http://127.0.0.1:8080`; QuantumKit makes the TLS connection to the remote service, offering post-quantum key exchange first, and verifies the service's certificate. Because the local side is unencrypted, outbound mode only listens on this machine. In Kubernetes or Docker, run it in the same pod or network namespace as the application, as a sidecar.
+
+In this mode the policy is about the connection out. `prefer` uses post-quantum key exchange when the remote service offers it and logs and counts when it does not. `require` refuses to connect to a service that does not offer it, and your application gets a 502 that says why. The proxy sends the remote service its own host name and adds nothing about your application.
+
+`doctor --outbound ...` checks the remote service and tells you which key exchange it negotiates.
 
 ### Two policies
 
@@ -114,6 +156,7 @@ The proxy forwards each request as HTTP/1.1 with the path, method, body and `Hos
 - removes any of those headers that the client sent itself, so a client cannot claim to be someone else. If another proxy sits in front of this one, your application will see that proxy's address;
 - removes headers that belong to the client's connection (`Connection`, `Keep-Alive`, `Upgrade`, `Proxy-Authorization` and the like);
 - joins cookies that HTTP/2 clients split into one `Cookie` header;
+- passes WebSocket connections through: after the upgrade it carries the bytes unchanged in both directions. An open WebSocket keeps its connection slot, and is closed when the proxy stops;
 - refuses requests it cannot forward safely, with status 400: a target that is not a path (such as `*`), more than one `Host` header, or a `Host` that is not plain text.
 
 When something goes wrong the client gets a short plain-text answer from the proxy:
@@ -138,6 +181,7 @@ Each has a default and can be changed in the `[limits]` section of the configura
 | `header_timeout_secs` | 10 | Time to send a request's headers. |
 | `upstream_timeout_secs` | 30 | Time your application has to start answering, counted from when the request has been sent to it in full. |
 | `idle_timeout_secs` | 60 | Time a connection may sit with no request in progress, and time a request in progress may go without any data moving. |
+| `tunnel_idle_timeout_secs` | 300 | Time a WebSocket may carry no data in either direction. |
 | `max_header_bytes` | 65536 | Size of a request's headers. |
 | `max_body_bytes` | 104857600 | Size of a request body. |
 | `shutdown_grace_secs` | 30 | Time requests in progress get to finish when the proxy stops. |
@@ -188,8 +232,8 @@ docker run -p 8443:8443 -v "$PWD/certs:/certs:ro" quantumkit \
 - It cannot see or change cryptography inside third-party services you use.
 - It cannot give you a post-quantum certificate for a public website. That depends on browsers and certificate authorities.
 - It cannot fix devices with built-in RSA or elliptic-curve keys.
-- `scan` looks at TLS endpoints only. It does not inspect source code, databases, stored files or SSH.
-- The proxy forwards HTTP. It does not carry other protocols, and WebSocket upgrades are not passed through yet.
+- `scan` looks at TLS and SSH endpoints. It does not inspect source code, databases or stored files.
+- The proxy forwards HTTP and WebSockets. It does not carry other protocols.
 - It assesses the server that answers. If that is a CDN or load balancer, the connection behind it is not seen.
 - A host name with several addresses is assessed at one of them. The JSON report names it.
 - It offers the post-quantum key exchanges its TLS library supports: X25519MLKEM768, SecP256r1MLKEM768, ML-KEM-768 and ML-KEM-1024. A server that supports only SecP384r1MLKEM1024 is reported as refusing what QuantumKit can offer.

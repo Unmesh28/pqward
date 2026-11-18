@@ -58,3 +58,10 @@ path = "fuzz_targets/forward_path.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ssh_kexinit"
+path = "fuzz_targets/ssh_kexinit.rs"
+test = false
+doc = false
+bench = false

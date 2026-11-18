@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 docker compose up -d --build --wait
 
-for port in 9441 9442 9443 9444 9445 9446 9447 9450 9451 9452; do
+for port in 9441 9442 9443 9444 9445 9446 9447 9450 9451 9452 9422 9423; do
   tries=0
   until nc -z 127.0.0.1 "$port" 2>/dev/null; do
     tries=$((tries + 1))
@@ -62,3 +62,22 @@ check "a current client is served under require" \
   'curl -sk --max-time 10 https://proxy-require:8443/ | grep -q ok'
 check "the admin port reports the hybrid handshakes" \
   'curl -s --max-time 10 http://proxy:9090/metrics | grep -q "group=\"X25519MLKEM768\""'
+
+# Outbound mode as a sidecar: an application container that shares the proxy's
+# network namespace talks plain HTTP to loopback; the proxy reaches Caddy over TLS.
+app() {
+  docker compose exec -T sidecar-app sh -c "$1"
+}
+check_app() {
+  if app "$2"; then
+    echo "ok: $1"
+  else
+    echo "FAILED: $1" >&2
+    docker compose logs proxy-outbound caddy >&2
+    exit 1
+  fi
+}
+check_app "an application reaches Caddy through the outbound proxy" \
+  'test "$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 http://127.0.0.1:8080/)" = 200'
+check_app "the outbound connection used the hybrid key exchange" \
+  'curl -s --max-time 10 http://127.0.0.1:9090/metrics | grep -q "quantumkit_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"}"'

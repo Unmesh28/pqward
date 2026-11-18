@@ -199,6 +199,34 @@ impl hyper::body::Body for Stalling {
     }
 }
 
+/// A response body sent a little at a time: `left` chunks, one every 250 ms.
+struct Trickle {
+    left: u8,
+    wait: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+
+impl hyper::body::Body for Trickle {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Infallible>>> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(None);
+        }
+        if std::future::Future::poll(self.wait.as_mut(), cx).is_pending() {
+            return std::task::Poll::Pending;
+        }
+        self.left -= 1;
+        self.wait = Box::pin(tokio::time::sleep(Duration::from_millis(250)));
+        std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::from_static(
+            b"drip\n",
+        )))))
+    }
+}
+
 type EchoBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
 async fn echo(
@@ -219,6 +247,13 @@ async fn echo(
     }
     if path == "/stall-body" {
         return Ok(Response::new(Stalling(false).boxed()));
+    }
+    if path == "/trickle" {
+        let body = Trickle {
+            left: 10,
+            wait: Box::pin(tokio::time::sleep(Duration::from_millis(250))),
+        };
+        return Ok(Response::new(body.boxed()));
     }
     let body = if path == "/big" {
         Bytes::from(vec![b'q'; BIG_BYTES])

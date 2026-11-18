@@ -1,3 +1,6 @@
+// Helpers outside #[test] functions unwrap too; a failure there should fail the test.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Interoperability with independently implemented TLS servers.
 //!
 //! These need the peers in `tests/interop/` to be running, so they are ignored by
@@ -111,4 +114,43 @@ async fn quantumkit_proxy_with_require_accepts_nothing_classical() {
     let report = scan(9452).await;
     assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
     assert_eq!(report.classical_accepted, Some(false));
+}
+
+async fn scan_ssh(port: u16) -> TargetReport {
+    let target = Target::parse(&format!("ssh://127.0.0.1:{port}")).unwrap();
+    let options = ScanOptions {
+        timeout: Duration::from_secs(5),
+        concurrency: 1,
+        probe_classical: true,
+    };
+    scan_target(&target, &options).await
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn openssh_defaults_offer_post_quantum_key_exchange() {
+    let report = scan_ssh(9422).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    let offered = report.ssh_kex.unwrap().value;
+    assert!(
+        offered.iter().any(|name| name == "mlkem768x25519-sha256"),
+        "{offered:?}"
+    );
+    assert!(report
+        .server_software
+        .unwrap()
+        .value
+        .starts_with("OpenSSH_"));
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn openssh_restricted_to_a_classical_key_exchange_is_not_protected() {
+    let report = scan_ssh(9423).await;
+    assert_eq!(
+        report.recorded_traffic,
+        Protection::NotProtected,
+        "{report:?}"
+    );
+    assert!(report.fix.unwrap().starts_with("Upgrade the SSH server"));
 }

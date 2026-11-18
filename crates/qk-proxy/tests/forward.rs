@@ -601,3 +601,28 @@ async fn one_connection_cannot_flood_the_upstream() {
         .render()
         .contains("quantumkit_requests_shed_total 4\n"));
 }
+
+#[tokio::test]
+async fn a_response_that_is_still_being_sent_does_not_count_as_idle() {
+    let (pki, upstream) = (pki(), Echo::start().await);
+    let mut cfg = config(upstream.addr, &pki);
+    cfg.limits.idle_timeout = Duration::from_secs(1);
+    let proxy = start(cfg).await.unwrap();
+
+    // A 2.5 s response on an HTTP/2 connection, then another request straight after.
+    let h2 = client(client_tls(&pki, false), true);
+    let slow = send_on(&h2, proxy.addr, "GET", "/trickle", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(slow.body.len(), 50);
+    assert_eq!(
+        send_on(&h2, proxy.addr, "GET", "/", &[], b"")
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+
+    // Both went over the one connection: the proxy never started closing it.
+    assert_eq!(proxy.metrics().snapshot().total, 1);
+}

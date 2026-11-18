@@ -5,7 +5,8 @@
 	default_sni localhost
 }
 
-https://localhost:443 {
+# `caddy` is the name the outbound proxy uses for it inside the compose network.
+https://localhost:443, https://caddy:443 {
 	tls /certs/cert.pem /certs/key.pem
 	respond "ok"
 }
