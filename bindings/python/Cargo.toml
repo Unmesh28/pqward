@@ -1,0 +1,30 @@
+[package]
+name = "quantumkit-python"
+description = "Python bindings for QuantumKit's seal, open, sign and verify (preview)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# The module Python imports.
+name = "quantumkit"
+crate-type = ["cdylib"]
+# The library only links inside Python, so there is no test binary to build.
+# Its tests are in tests/ and run under Python.
+test = false
+doctest = false
+
+[dependencies]
+# abi3: one build works on every Python from 3.9 on.
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
+qk-seal.workspace = true
+
+[build-dependencies]
+pyo3-build-config = "0.30"
+
+# The binding macros generate `unsafe` glue, so the workspace's ban on `unsafe`
+# cannot apply here. Everything else does.
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "quantumkit"
+version = "0.3.0"
+description = "Post-quantum seal, open, sign and verify (preview: seal and open follow draft-ietf-hpke-pq)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+
+[tool.maturin]
+# Built from the same Rust code as the quantumkit command.
+manifest-path = "Cargo.toml"
