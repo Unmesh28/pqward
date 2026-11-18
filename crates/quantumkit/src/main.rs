@@ -1,5 +1,6 @@
 //! `quantumkit`: see, fix and prove post-quantum protection.
 
+mod doctor;
 mod flags;
 mod logging;
 mod proxy_cmd;
@@ -41,6 +42,11 @@ enum Command {
     /// It sees the traffic in the clear, and the connection to the upstream is a
     /// separate one that it reports separately. SIGHUP reloads the configuration.
     Proxy(ProxyFlags),
+
+    /// Check a proxy setup: certificate, upstream, listener and traffic.
+    ///
+    /// Takes the same flags as `proxy`. Exit 0 when nothing failed, 1 otherwise.
+    Doctor(ProxyFlags),
 
     /// Ask a running proxy's admin port whether it is healthy. Exit 0 if so, 1 if not.
     Healthcheck {
@@ -89,6 +95,7 @@ async fn main() -> ExitCode {
     match cli.command {
         Command::Scan(args) => scan(args).await,
         Command::Proxy(flags) => proxy_cmd::proxy(flags).await,
+        Command::Doctor(flags) => doctor::doctor(flags).await,
         Command::Healthcheck { admin } => proxy_cmd::healthcheck(admin),
     }
 }

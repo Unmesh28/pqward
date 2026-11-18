@@ -908,6 +908,7 @@ dependencies = [
  "qk-proxy",
  "qk-scan",
  "qk-testpeer",
+ "rcgen",
  "serde_json",
  "tokio",
  "tracing",

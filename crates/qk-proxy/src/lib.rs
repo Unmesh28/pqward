@@ -23,3 +23,10 @@ pub use server::{start, Running, StartError};
 pub use tls::{
     certificate_expiry, dev_certificate_der, key_file_warnings, server_config, TlsError,
 };
+
+/// Make one real TLS handshake to an `https` upstream, with the trust the
+/// configuration gives it, and describe what was negotiated. `None` for a
+/// plaintext upstream or when the handshake does not succeed.
+pub async fn observe_upstream(config: &ProxyConfig) -> Option<String> {
+    upstream::observe_leg(config).await
+}
