@@ -1,10 +1,19 @@
 #!/bin/sh
-# Starts the interop peers, runs the ignored interop tests against them, stops the peers.
+# Starts the interop peers, runs the ignored interop tests against them, drives the
+# packaged proxy with OpenSSL and curl, then stops the peers.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here"
 
 ./gen-certs.sh
+
+# The Go peer's public-key pin, computed by OpenSSL rather than by QuantumKit, so
+# the proxy's pinning is checked against an independent implementation.
+UPSTREAM_PIN="sha256:$(openssl x509 -in certs/cert.pem -pubkey -noout \
+  | openssl pkey -pubin -outform DER \
+  | openssl dgst -sha256 -r | cut -d' ' -f1)"
+export UPSTREAM_PIN
+
 # Stop the peers however the script ends, without changing its exit status.
 cleanup() {
   (cd "$here" && docker compose down --volumes) >/dev/null 2>&1 || true
@@ -12,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 docker compose up -d --build --wait
 
-for port in 9441 9442 9443 9444 9445 9446 9447; do
+for port in 9441 9442 9443 9444 9445 9446 9447 9450 9451 9452; do
   tries=0
   until nc -z 127.0.0.1 "$port" 2>/dev/null; do
     tries=$((tries + 1))
@@ -26,3 +35,28 @@ for port in 9441 9442 9443 9444 9445 9446 9447; do
 done
 
 (cd "$here/../.." && cargo test -p qk-scan --test interop -- --ignored)
+
+# Independent clients, run inside the compose network from the OpenSSL image.
+client() {
+  docker compose run --rm --no-deps -T --entrypoint sh openssl -c "$1"
+}
+check() {
+  if client "$2"; then
+    echo "ok: $1"
+  else
+    echo "FAILED: $1" >&2
+    exit 1
+  fi
+}
+check "OpenSSL negotiates the hybrid with the proxy" \
+  'openssl s_client -connect proxy:8443 -groups X25519MLKEM768 </dev/null 2>&1 | grep -q X25519MLKEM768'
+check "a TLS 1.2 client is served under prefer" \
+  'curl -sk --max-time 10 --tls-max 1.2 https://proxy:8443/ | grep -q ok'
+check "a TLS 1.2 client is refused under require" \
+  '! curl -sk --max-time 10 --tls-max 1.2 https://proxy-require:8443/'
+check "a classical-only client is refused under require" \
+  '! curl -sk --max-time 10 --curves X25519 https://proxy-require:8443/'
+check "a current client is served under require" \
+  'curl -sk --max-time 10 https://proxy-require:8443/ | grep -q ok'
+check "the admin port reports the hybrid handshakes" \
+  'curl -s --max-time 10 http://proxy:9090/metrics | grep -q "group=\"X25519MLKEM768\""'

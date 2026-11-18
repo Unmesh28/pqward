@@ -93,3 +93,20 @@ async fn nginx_that_prefers_classical_is_not_protected_despite_supporting_pq() {
         .unwrap()
         .starts_with("This server supports post-quantum key exchange but prefers"));
 }
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn quantumkit_proxy_in_front_of_go_is_protected_and_serves_older_clients() {
+    let report = scan(9450).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert_eq!(report.pq_group.unwrap().value.name, "X25519MLKEM768");
+    assert_eq!(report.classical_accepted, Some(true));
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn quantumkit_proxy_with_require_accepts_nothing_classical() {
+    let report = scan(9452).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert_eq!(report.classical_accepted, Some(false));
+}

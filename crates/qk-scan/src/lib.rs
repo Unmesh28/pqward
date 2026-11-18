@@ -14,3 +14,17 @@ pub use cert::inspect;
 pub use probe::{probe, Connected, Offer, ProbeOptions, ProbeResult, Stage};
 pub use scan::{scan_target, scan_targets, ScanOptions};
 pub use target::{parse_list, Target, TargetError};
+
+/// Entry points for the fuzz targets in `fuzz/`. Not part of the public interface.
+#[doc(hidden)]
+pub mod fuzzing {
+    /// The `Server` header parser, as applied to an untrusted HTTP response head.
+    pub fn server_header(response_head: &[u8]) -> Option<String> {
+        crate::http::parse_server_header(response_head)
+    }
+
+    /// The chain check, with the input as the leaf and as its only intermediate.
+    pub fn chain_is_post_quantum(der: &[u8]) -> bool {
+        crate::cert::chain_is_post_quantum(der, &[der.to_vec()])
+    }
+}

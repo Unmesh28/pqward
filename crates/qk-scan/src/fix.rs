@@ -7,7 +7,7 @@ const NGINX: &str =
     "Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.";
 const APACHE: &str = "Upgrade to Apache httpd built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.";
 const CADDY: &str = "Upgrade to Caddy 2.10 or later; hybrid key exchange is then on by default.";
-const GENERIC: &str = "Upgrade this server's TLS library to one with X25519MLKEM768 support (OpenSSL 3.5+, Go 1.24+, Node.js 22.20+), or put a reverse proxy such as Caddy 2.10+ in front of it.";
+const GENERIC: &str = "Upgrade this server's TLS library to one with X25519MLKEM768 support (OpenSSL 3.5+, Go 1.24+, Node.js 22.20+), or put a post-quantum proxy in front of it: quantumkit proxy --to <address of this server>";
 const TLS13_FIRST: &str = "Enable TLS 1.3 first; post-quantum key exchange needs it. Then: ";
 const HELLO_DROPPED: &str = "A post-quantum handshake to this server gets no reply while a classical one succeeds. A firewall or load balancer in front of it is probably dropping large TLS hello messages. Update or reconfigure that device, then scan again.";
 const HELLO_ABORTED: &str = "The connection was closed without a TLS reply when only post-quantum key exchange was offered, while a classical handshake succeeds. Either this server does not support post-quantum key exchange and closes instead of refusing, or a firewall or load balancer in front of it rejects large TLS hello messages. Check the server's TLS library version first, then the devices in front of it.";

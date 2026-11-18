@@ -1,0 +1,53 @@
+# Fuzz targets for every parser that reads bytes QuantumKit does not control.
+# Run one with: cargo +nightly fuzz run <target> -- -max_total_time=60
+[package]
+name = "quantumkit-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+qk-proxy = { path = "../crates/qk-proxy" }
+qk-scan = { path = "../crates/qk-scan" }
+
+# Not part of the main workspace: fuzzing needs a nightly toolchain.
+[workspace]
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "target"
+path = "fuzz_targets/target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_header"
+path = "fuzz_targets/server_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "certificate"
+path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metrics_text"
+path = "fuzz_targets/metrics_text.rs"
+test = false
+doc = false
+bench = false

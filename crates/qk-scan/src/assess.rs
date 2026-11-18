@@ -501,4 +501,12 @@ mod tests {
         assert_eq!(cipher.value, "TLS13_AES_128_GCM_SHA256");
         assert_eq!(cipher.evidence, Evidence::Observed);
     }
+
+    #[test]
+    fn generic_fix_offers_the_proxy() {
+        let fix = assess(&t(), &rej(), &conn(X25519, Tls13, None), &rej())
+            .fix
+            .unwrap();
+        assert!(fix.contains("quantumkit proxy --to"), "{fix}");
+    }
 }

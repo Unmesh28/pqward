@@ -1,0 +1,86 @@
+# Builds, checksums, signs and publishes a release when a version tag is pushed.
+#
+# This workflow has never been run. It was written alongside the code and cannot be
+# exercised without pushing a tag to GitHub. Read it and do a dry run on a
+# pre-release tag (for example v0.1.0-rc.1) before relying on it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload its files
+  id-token: write # keyless signing with Sigstore
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  create:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The tag must match the crate version
+        run: |
+          version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          test "v$version" = "$TAG" || { echo "tag $TAG does not match Cargo.toml version $version" >&2; exit 1; }
+      - run: gh release create "$TAG" --draft --title "QuantumKit $TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: create
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - name: Build the static binary
+        run: >
+          docker buildx build --platform linux/${{ matrix.arch }}
+          -f deploy/docker/Dockerfile -t quantumkit:release --load .
+      - name: Take the binary out of the image and check it runs
+        run: |
+          container="$(docker create quantumkit:release)"
+          docker cp "$container:/quantumkit" ./quantumkit
+          docker rm "$container"
+          ./quantumkit --version
+          test "$(./quantumkit --version)" = "quantumkit ${TAG#v}"
+      - name: Package, checksum and sign
+        run: |
+          archive="quantumkit-${TAG}-linux-${{ matrix.arch }}.tar.gz"
+          tar -czf "$archive" quantumkit README.md LICENSE
+          sha256sum "$archive" > "$archive.sha256"
+          cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
+      - run: gh release upload "$TAG" quantumkit-*.tar.gz quantumkit-*.sha256 quantumkit-*.sigstore.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    name: SBOM and publish
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install
+      - name: Software bill of materials
+        run: |
+          cargo install --locked cargo-cyclonedx
+          cargo cyclonedx --format json --manifest-path crates/quantumkit/Cargo.toml
+          cp crates/quantumkit/*.cdx.json "quantumkit-${TAG}.cdx.json"
+      - run: gh release upload "$TAG" "quantumkit-${TAG}.cdx.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh release edit "$TAG" --draft=false
+        env:
+          GH_TOKEN: ${{ github.token }}
