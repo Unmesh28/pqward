@@ -1,0 +1,16 @@
+[package]
+name = "qk-testpeer"
+description = "In-process TLS peers with controllable behaviour, for QuantumKit tests only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true
