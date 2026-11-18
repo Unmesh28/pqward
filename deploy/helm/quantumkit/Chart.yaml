@@ -1,0 +1,13 @@
+apiVersion: v2
+name: quantumkit
+description: >-
+  Post-quantum TLS in front of an application that cannot be upgraded itself.
+  Runs the QuantumKit proxy, which gives clients hybrid post-quantum key exchange
+  and forwards their requests to one upstream.
+type: application
+version: 0.4.0
+appVersion: "0.4.0"
+keywords:
+  - post-quantum
+  - tls
+  - proxy

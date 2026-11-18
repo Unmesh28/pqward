@@ -1,0 +1,10 @@
+{{- include "quantumkit.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "quantumkit.fullname" . }}
+  labels:
+    {{- include "quantumkit.labels" . | nindent 4 }}
+data:
+  proxy.toml: |
+    {{- include "quantumkit.config" . | nindent 4 }}
