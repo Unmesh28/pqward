@@ -1,6 +1,7 @@
 //! `quantumkit`: see, fix and prove post-quantum protection.
 
 mod cbom;
+mod cbom_cmd;
 mod doctor;
 mod flags;
 mod logging;
@@ -73,6 +74,12 @@ enum Command {
     /// Check a signature made by `sign`. Exit 0 if valid, 1 if not.
     Verify(sdk_cmd::VerifyArgs),
 
+    /// Work with cryptographic inventories (CycloneDX CBOMs).
+    Cbom {
+        #[command(subcommand)]
+        command: cbom_cmd::CbomCommand,
+    },
+
     /// Make post-quantum certificates for connections between your own systems.
     ///
     /// A small private certificate authority using ML-DSA-65. For example, an
@@ -143,6 +150,7 @@ async fn main() -> ExitCode {
         Command::Sign(args) => sdk_cmd::sign(args),
         Command::Verify(args) => sdk_cmd::verify(args),
         Command::Pki { command } => pki_cmd::pki(command),
+        Command::Cbom { command } => cbom_cmd::cbom(command),
     }
 }
 

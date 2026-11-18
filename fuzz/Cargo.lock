@@ -1231,6 +1231,7 @@ name = "qk-core"
 version = "0.3.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1289,6 +1290,7 @@ name = "quantumkit-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "qk-core",
  "qk-proxy",
  "qk-scan",
  "qk-seal",

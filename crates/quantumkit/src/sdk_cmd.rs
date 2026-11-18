@@ -181,7 +181,7 @@ fn write_all_to(mut sink: impl Write, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
-fn write_output(path: Option<&Path>, data: &[u8]) -> Result<(), Unusable> {
+pub(crate) fn write_output(path: Option<&Path>, data: &[u8]) -> Result<(), Unusable> {
     match path {
         Some(path) => std::fs::write(path, data)
             .map_err(|error| unusable(format!("cannot write {}: {error}", path.display()))),

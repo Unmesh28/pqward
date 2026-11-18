@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+qk-core = { path = "../crates/qk-core" }
 qk-proxy = { path = "../crates/qk-proxy" }
 qk-scan = { path = "../crates/qk-scan" }
 qk-seal = { path = "../crates/qk-seal" }
@@ -77,6 +78,13 @@ bench = false
 [[bin]]
 name = "sign_verify"
 path = "fuzz_targets/sign_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inventory_merge"
+path = "fuzz_targets/inventory_merge.rs"
 test = false
 doc = false
 bench = false
