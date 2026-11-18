@@ -64,7 +64,7 @@ const NOT_TLS: &str = "No TLS service answered on this port";
 pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeResult {
     let rejected = |detail: String| ProbeResult::Rejected { detail };
 
-    let (config, _verifier) = match client_config(offer) {
+    let (config, verifier) = match client_config(offer) {
         Ok(pair) => pair,
         Err(error) => return rejected(error.to_string()),
     };
@@ -119,7 +119,7 @@ pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeR
             .peer_certificates()
             .and_then(|chain| chain.first())
             .map(|leaf| leaf.as_ref().to_vec()),
-        cert_error: None,
+        cert_error: verifier.take_error(),
         server_header: None,
     })
 }
