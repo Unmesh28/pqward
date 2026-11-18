@@ -1,0 +1,28 @@
+[package]
+name = "quantumkit-node"
+description = "Node.js bindings for QuantumKit's seal, open, sign and verify (preview)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# The library only links inside Node.js, so there is no test binary to build.
+# Its tests are in test/ and run under Node.
+test = false
+doctest = false
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi6"] }
+napi-derive = "3"
+qk-seal.workspace = true
+
+[build-dependencies]
+napi-build = "2"
+
+# The binding macros generate `unsafe` glue, so the workspace's ban on `unsafe`
+# cannot apply here. Everything else does.
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
