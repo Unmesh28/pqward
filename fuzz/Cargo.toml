@@ -13,6 +13,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 qk-proxy = { path = "../crates/qk-proxy" }
 qk-scan = { path = "../crates/qk-scan" }
+qk-seal = { path = "../crates/qk-seal" }
 
 # Not part of the main workspace: fuzzing needs a nightly toolchain.
 [workspace]
@@ -62,6 +63,20 @@ bench = false
 [[bin]]
 name = "ssh_kexinit"
 path = "fuzz_targets/ssh_kexinit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seal_open"
+path = "fuzz_targets/seal_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign_verify"
+path = "fuzz_targets/sign_verify.rs"
 test = false
 doc = false
 bench = false

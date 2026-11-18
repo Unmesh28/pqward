@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "qk-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1870,7 +1870,7 @@ dependencies = [
 
 [[package]]
 name = "qk-proxy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "qk-scan"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "idna",
  "qk-core",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "qk-seal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "hpke-rs",
@@ -1925,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "qk-testpeer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rcgen",
  "rustls",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "quantumkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_cmd",
  "aws-lc-rs",
@@ -1955,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "quantumkit-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "quantumkit-python"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
  "pyo3-build-config",

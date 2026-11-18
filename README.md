@@ -8,6 +8,8 @@ It has three parts:
 - `quantumkit proxy` sits in front of an application that cannot be upgraded and gives its clients post-quantum key exchange. In outbound mode it does the same for connections the application makes to other services.
 - `quantumkit doctor` checks a proxy setup and proves, with real connections, that it works.
 
+It also includes a small library, in preview, for encrypting and signing your own data with post-quantum algorithms: see [Encrypt and sign your own data](#encrypt-and-sign-your-own-data-preview).
+
 ## Install from source
 
 You need a Rust toolchain, a C compiler and CMake.
@@ -230,6 +232,56 @@ docker run -p 8443:8443 -v "$PWD/certs:/certs:ro" quantumkit \
 | `proxy` | 0 after a clean stop, 64 if the configuration cannot be used |
 | `doctor` | 0 if no check failed, 1 if one did |
 | `healthcheck` | 0 healthy, 1 not |
+
+## Encrypt and sign your own data (preview)
+
+The scanner and proxy protect connections. For data you store or pass around yourself, such as files, backups or messages, QuantumKit has four operations:
+
+| Operation | What it does |
+|---|---|
+| `seal` | Encrypts data so that only the holder of a private key can read it |
+| `open` | Decrypts it |
+| `sign` | Signs data so that others can check it came from you and was not changed |
+| `verify` | Checks a signature |
+
+From the command line:
+
+```sh
+quantumkit keygen seal --public backup.pub --private backup.key
+quantumkit seal --to backup.pub --in records.db --out records.db.sealed
+quantumkit open --key backup.key --in records.db.sealed --out records.db
+
+quantumkit keygen sign --public release.pub --private release.key
+quantumkit sign --key release.key --in app.tar.gz --out app.tar.gz.sig
+quantumkit verify --key release.pub --in app.tar.gz --signature app.tar.gz.sig
+```
+
+`keygen` never overwrites a file and makes the private key readable by you only. `open` and `verify` exit 1 when the answer is no. `--context` on `seal` ties the result to a purpose, such as a file name; `open` then needs the same text.
+
+The same operations are available as packages for Node.js (`bindings/node`) and Python (`bindings/python`), built from the same code, so data sealed by one opens in the others:
+
+```js
+const quantumkit = require('quantumkit');
+const { publicKey, privateKey } = quantumkit.generateSealKey();
+const sealed = quantumkit.seal(publicKey, Buffer.from('hello'));
+quantumkit.open(privateKey, sealed); // <Buffer 68 65 6c 6c 6f>
+```
+
+```python
+import quantumkit
+public_key, private_key = quantumkit.generate_seal_key()
+sealed = quantumkit.seal(public_key, b"hello")
+quantumkit.open(private_key, sealed)  # b"hello"
+```
+
+### What "preview" means here
+
+- **Signing is final.** `sign` and `verify` use ML-DSA-65, a published standard (FIPS 204). The signatures are plain ML-DSA-65 behind a short header, and OpenSSL verifies them.
+- **Sealing follows a draft.** `seal` and `open` use HPKE (RFC 9180) with the hybrid post-quantum key encapsulation from draft-ietf-hpke-pq, which is not yet a final standard, built on a formally verified but pre-1.0 implementation. Sealed data carries a format version; later releases will keep reading this version, but may write a newer one.
+- Until the standard is final and this code has had an independent security review, do not make a sealed file your only copy of anything, and keep private keys the way you would keep any secret: this release has no key rotation, hardware-backed storage or recovery.
+- One `seal` handles one piece of data up to 1 GiB, held in memory.
+
+The byte formats are documented in [docs/sdk-format.md](docs/sdk-format.md).
 
 ## What QuantumKit cannot do
 

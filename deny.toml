@@ -38,6 +38,9 @@ allow = [
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
     "Zlib",
+    # target-lexicon, a build-time dependency of the Python binding. Apache-2.0
+    # with an exception that only adds permissions.
+    "Apache-2.0 WITH LLVM-exception",
     # hpke-rs. File-level copyleft: changes to its own files must be shared, which
     # does not extend to code that merely uses it.
     "MPL-2.0",

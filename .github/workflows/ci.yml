@@ -54,6 +54,16 @@ jobs:
       - run: rustup toolchain install
       - run: tests/interop/run.sh
 
+  sdk:
+    name: SDK across Rust, Node.js, Python and the command line
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install
+      # Node.js and Python 3 are on the runner. The OpenSSL cross-check is
+      # skipped there if the runner's OpenSSL predates ML-DSA.
+      - run: tests/sdk/run.sh
+
   static-build:
     name: Static build (${{ matrix.arch }})
     strategy:

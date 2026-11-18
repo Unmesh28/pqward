@@ -2,3 +2,9 @@ target/
 .git/
 .superpowers/
 tests/interop/certs/
+bindings/node/quantumkit.node
+bindings/python/quantumkit.abi3.so
+bindings/python/__pycache__/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
