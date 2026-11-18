@@ -5,4 +5,4 @@ mod target;
 mod verifier;
 
 pub use probe::{probe, Connected, Offer, ProbeOptions, ProbeResult, Stage};
-pub use target::Target;
+pub use target::{parse_list, Target, TargetError};
