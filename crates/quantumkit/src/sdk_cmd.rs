@@ -95,20 +95,20 @@ pub struct VerifyArgs {
 }
 
 /// A failure that is the user's to fix: a message for stderr, exit 64.
-struct Unusable(String);
+pub(crate) struct Unusable(pub(crate) String);
 
-fn unusable(message: impl Into<String>) -> Unusable {
+pub(crate) fn unusable(message: impl Into<String>) -> Unusable {
     Unusable(message.into())
 }
 
-fn finish(outcome: Result<ExitCode, Unusable>) -> ExitCode {
+pub(crate) fn finish(outcome: Result<ExitCode, Unusable>) -> ExitCode {
     outcome.unwrap_or_else(|Unusable(message)| {
         eprintln!("quantumkit: {message}");
         ExitCode::from(EXIT_USAGE)
     })
 }
 
-fn read_file(path: &Path, what: &str) -> Result<Vec<u8>, Unusable> {
+pub(crate) fn read_file(path: &Path, what: &str) -> Result<Vec<u8>, Unusable> {
     std::fs::read(path)
         .map_err(|error| unusable(format!("cannot read {what} {}: {error}", path.display())))
 }
@@ -195,9 +195,9 @@ fn sdk(error: Error) -> Unusable {
     unusable(error.to_string())
 }
 
-/// Create a file that must not already exist. The private key is readable by its
+/// Create a file that must not already exist. A private file is readable by its
 /// owner only.
-fn create_new(path: &Path, data: &[u8], private: bool) -> Result<(), Unusable> {
+pub(crate) fn create_new(path: &Path, data: &[u8], private: bool) -> Result<(), Unusable> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -210,7 +210,7 @@ fn create_new(path: &Path, data: &[u8], private: bool) -> Result<(), Unusable> {
     let mut file = options.open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             unusable(format!(
-                "{} already exists; keygen never overwrites a key",
+                "{} already exists; it will not be overwritten",
                 path.display()
             ))
         } else {

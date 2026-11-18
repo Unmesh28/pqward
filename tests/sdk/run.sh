@@ -20,6 +20,7 @@ cargo test --locked -p qk-seal
 echo "== an independent implementation checks the signature format"
 if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa-65'; then
   cargo test --locked -p qk-seal --test vectors -- --ignored openssl_verifies
+  cargo test --locked -p quantumkit --test pki_cli -- --ignored openssl_verifies
 else
   echo "skipped: this OpenSSL has no ML-DSA (needs 3.5 or later)"
 fi

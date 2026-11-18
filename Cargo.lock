@@ -1947,10 +1947,13 @@ dependencies = [
  "qk-seal",
  "qk-testpeer",
  "rcgen",
+ "rustls",
  "serde_json",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
  "zeroize",
 ]
 

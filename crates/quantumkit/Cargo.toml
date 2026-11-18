@@ -12,17 +12,20 @@ qk-core.workspace = true
 qk-proxy.workspace = true
 qk-scan.workspace = true
 qk-seal.workspace = true
+rcgen.workspace = true
 serde_json.workspace = true
+time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+x509-parser.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
 jsonschema.workspace = true
 qk-testpeer.workspace = true
-rcgen.workspace = true
+rustls.workspace = true
 
 [lints]
 workspace = true

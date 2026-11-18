@@ -4,6 +4,7 @@ mod cbom;
 mod doctor;
 mod flags;
 mod logging;
+mod pki_cmd;
 mod proxy_cmd;
 mod render;
 mod sdk_cmd;
@@ -72,6 +73,16 @@ enum Command {
     /// Check a signature made by `sign`. Exit 0 if valid, 1 if not.
     Verify(sdk_cmd::VerifyArgs),
 
+    /// Make post-quantum certificates for connections between your own systems.
+    ///
+    /// A small private certificate authority using ML-DSA-65. For example, an
+    /// outbound QuantumKit and an inbound one can prove who they are to each
+    /// other with these. Public clients such as browsers do not trust it.
+    Pki {
+        #[command(subcommand)]
+        command: pki_cmd::PkiCommand,
+    },
+
     /// Ask a running proxy's admin port whether it is healthy. Exit 0 if so, 1 if not.
     Healthcheck {
         /// The proxy's admin address.
@@ -131,6 +142,7 @@ async fn main() -> ExitCode {
         Command::Open(args) => sdk_cmd::open(args),
         Command::Sign(args) => sdk_cmd::sign(args),
         Command::Verify(args) => sdk_cmd::verify(args),
+        Command::Pki { command } => pki_cmd::pki(command),
     }
 }
 
