@@ -47,7 +47,7 @@ HPKE in base mode, single shot (RFC 9180, section 6.1), with this suite:
 | Item | Layout |
 |---|---|
 | Seal public key | `QKSP` `01` `647a` then the 1216-byte KEM public key |
-| Seal private key | `QKSS` `01` `647a` then the KEM private key as the HPKE implementation serializes it |
+| Seal private key | `QKSS` `01` `647a` then the 32-byte KEM private key, which is the seed the draft calls `skRm` (Nsk = 32) |
 
 ### Envelope
 
@@ -83,10 +83,18 @@ ML-DSA-65 (FIPS 204), pure mode, with the empty context string, over the message
 | Item | Layout |
 |---|---|
 | Signing public key | `QKVP` `01` `0001` then the 1952-byte ML-DSA-65 public key |
-| Signing private key | `QKVS` `01` `0001` then the private key as PKCS#8 DER |
+| Signing private key | `QKVS` `01` `0001` then the private key as PKCS#8 DER. QuantumKit writes the seed-only form (a 32-byte seed; 54 bytes of DER in all). A reader should also accept the expanded-key form and the form holding both. |
 | Signature | `QKSG` `01` `0001` then the 3309-byte ML-DSA-65 signature |
 
 Remove the seven-byte header and what is left is a standard ML-DSA-65 public key or signature. Any conforming verifier accepts it: the test suite checks this with OpenSSL.
+
+## What sealing does not do
+
+Sealing keeps data secret and detects any change to the envelope. It does not identify who sealed it: anyone holding the public key can make a valid envelope. Where the origin of data matters, sign it as well.
+
+## Implementation
+
+`seal` and `open` are implemented with `hpke-rs` on libcrux. By libcrux's own account its ML-KEM-768, X25519 and HKDF are formally verified, and its AES-GCM, its SHA-3, the code combining the two key exchanges and its random number generator are not yet. The key encapsulation and HPKE key schedule are checked in the test suite against the vector published in draft-ietf-hpke-pq-05, Appendix A.5. The draft publishes no vector for the exact suite used here (HKDF-SHA384 with AES-256-GCM), so the complete envelope is checked only against QuantumKit's own vectors.
 
 ## Test vectors
 

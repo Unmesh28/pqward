@@ -13,6 +13,9 @@ assert_cmd = "2"
 aws-lc-rs = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+# `hazmat` is what lets a private key's bytes be read out for storage. It also
+# makes hpke-rs print secrets if its key or context types are formatted with
+# `{:?}`: qk-seal never formats them, and must not start.
 hpke-rs = { version = "0.8", features = ["draft-ietf-hpke-pq", "libcrux", "hazmat"] }
 hpke-rs-crypto = "0.8"
 hpke-rs-libcrux = { version = "0.8", features = ["draft-ietf-hpke-pq"] }

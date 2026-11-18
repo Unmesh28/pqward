@@ -261,3 +261,46 @@ fn errors_explain_themselves_without_secrets() {
         "format version 2 is newer than this release understands"
     );
 }
+
+#[test]
+fn a_private_key_of_the_wrong_length_is_malformed_not_a_failed_open() {
+    let keys = generate_seal_key().unwrap();
+    let envelope = seal(&keys.public, b"x", b"").unwrap();
+    assert_eq!(keys.private.len(), 7 + 32);
+    for length in [7, 8, 7 + 31, 7 + 33, 7 + 64] {
+        let mut wrong = keys.private.clone();
+        wrong.resize(length, 0x11);
+        assert_eq!(
+            open(&wrong, &envelope, b""),
+            Err(Error::Malformed("the key is the wrong length")),
+            "length {length}"
+        );
+    }
+}
+
+#[test]
+fn a_public_key_that_is_not_a_key_is_malformed_not_an_internal_error() {
+    let keys = generate_seal_key().unwrap();
+    for fill in [0x00, 0xff] {
+        let mut bogus = keys.public.clone();
+        bogus[7..].fill(fill);
+        let result = seal(&bogus, b"x", b"");
+        assert!(
+            matches!(result, Ok(_) | Err(Error::Malformed(_))),
+            "{result:?}"
+        );
+        assert_ne!(result, Err(Error::Internal));
+    }
+}
+
+#[test]
+fn the_size_limits_are_published() {
+    assert_eq!(qk_seal::MAX_PLAINTEXT, 1024 * 1024 * 1024);
+    // Header 11, length 2, key encapsulation 1120, authentication tag 16.
+    assert_eq!(qk_seal::ENVELOPE_OVERHEAD, 1149);
+    let keys = generate_seal_key().unwrap();
+    assert_eq!(
+        seal(&keys.public, b"", b"").unwrap().len(),
+        qk_seal::ENVELOPE_OVERHEAD
+    );
+}

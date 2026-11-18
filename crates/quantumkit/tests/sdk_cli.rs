@@ -359,3 +359,159 @@ fn help_says_seal_is_a_preview() {
     assert!(help.contains("preview"), "{help}");
     assert!(help.contains("draft-ietf-hpke-pq"), "{help}");
 }
+
+/// A file of the given size that takes no real disk space.
+fn sparse_file(path: &str, bytes: u64) {
+    std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
+}
+
+#[test]
+fn input_past_the_size_limit_is_refused_never_cut_short() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let seal_keys = Keys::new("seal");
+    let sign_keys = Keys::new("sign");
+    let big = seal_keys.file("big");
+    sparse_file(&big, GIB + 4096);
+    let signature = sign_keys.file("small.sig");
+    let out = run(
+        &["sign", "--key", &sign_keys.private(), "--out", &signature],
+        b"small",
+    );
+    assert_eq!(out.status.code(), Some(0));
+
+    let attempts: [&[&str]; 3] = [
+        &[
+            "sign",
+            "--key",
+            &sign_keys.private(),
+            "--in",
+            &big,
+            "--out",
+            &sign_keys.file("big.sig"),
+        ],
+        &[
+            "verify",
+            "--key",
+            &sign_keys.public(),
+            "--in",
+            &big,
+            "--signature",
+            &signature,
+        ],
+        &[
+            "seal",
+            "--to",
+            &seal_keys.public(),
+            "--in",
+            &big,
+            "--out",
+            &seal_keys.file("big.sealed"),
+        ],
+    ];
+    for args in attempts {
+        let out = run(args, b"");
+        assert_eq!(
+            out.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).contains("larger than"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+    assert!(!std::path::Path::new(&sign_keys.file("big.sig")).exists());
+
+    // An envelope may be larger than a plaintext by its fixed overhead, no more.
+    let too_big_envelope = seal_keys.file("big.envelope");
+    sparse_file(&too_big_envelope, GIB + 1149 + 1);
+    let out = run(
+        &[
+            "open",
+            "--key",
+            &seal_keys.private(),
+            "--in",
+            &too_big_envelope,
+        ],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(64), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("larger than"));
+}
+
+/// Needs about 3 GiB of memory and 2 GiB of disk for a few seconds.
+#[test]
+#[ignore = "large: a full one-gibibyte round trip"]
+fn a_one_gibibyte_file_seals_and_opens() {
+    let keys = Keys::new("seal");
+    let (plain, sealed, opened) = (keys.file("plain"), keys.file("sealed"), keys.file("opened"));
+    sparse_file(&plain, 1024 * 1024 * 1024);
+    let out = run(
+        &[
+            "seal",
+            "--to",
+            &keys.public(),
+            "--in",
+            &plain,
+            "--out",
+            &sealed,
+        ],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = run(
+        &[
+            "open",
+            "--key",
+            &keys.private(),
+            "--in",
+            &sealed,
+            "--out",
+            &opened,
+        ],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        std::fs::metadata(&opened).unwrap().len(),
+        1024 * 1024 * 1024
+    );
+    for file in [&plain, &sealed, &opened] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn keygen_with_one_path_for_both_keys_is_refused_plainly() {
+    let dir = workdir();
+    let same = dir.join("key").to_str().unwrap().to_string();
+    let out = run(
+        &["keygen", "seal", "--public", &same, "--private", &same],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(64));
+    assert!(
+        text(&out.stderr).contains("different files"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!std::path::Path::new(&same).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_is_an_error_not_a_silent_short_file() {
+    // /dev/full accepts the open and fails every write, like a full disk.
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let keys = Keys::new("seal");
+    let out = run(
+        &["seal", "--to", &keys.public(), "--out", "/dev/full"],
+        b"data",
+    );
+    assert_eq!(out.status.code(), Some(64), "{}", text(&out.stderr));
+}

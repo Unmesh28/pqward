@@ -258,16 +258,21 @@ quantumkit verify --key release.pub --in app.tar.gz --signature app.tar.gz.sig
 
 `keygen` never overwrites a file and makes the private key readable by you only. `open` and `verify` exit 1 when the answer is no. `--context` on `seal` ties the result to a purpose, such as a file name; `open` then needs the same text.
 
-The same operations are available as packages for Node.js (`bindings/node`) and Python (`bindings/python`), built from the same code, so data sealed by one opens in the others:
+`seal` keeps data secret and detects any change to it. It does not show who sealed it: anyone with your public key can seal to you. When it matters where data came from, `sign` it too.
+
+The same operations are available as packages for Node.js (`bindings/node`) and Python (`bindings/python`), built from the same code, so data sealed by one opens in the others.
+
+These packages are not published to npm or PyPI. Do not install a package called `quantumkit` from either: it would not be this one. Build them from this repository with `bindings/node/build.sh` and `bindings/python/build.sh`, then load them from those directories:
 
 ```js
-const quantumkit = require('quantumkit');
+const quantumkit = require('./bindings/node');
 const { publicKey, privateKey } = quantumkit.generateSealKey();
 const sealed = quantumkit.seal(publicKey, Buffer.from('hello'));
 quantumkit.open(privateKey, sealed); // <Buffer 68 65 6c 6c 6f>
 ```
 
 ```python
+import sys; sys.path.insert(0, "bindings/python")
 import quantumkit
 public_key, private_key = quantumkit.generate_seal_key()
 sealed = quantumkit.seal(public_key, b"hello")
@@ -277,9 +282,10 @@ quantumkit.open(private_key, sealed)  # b"hello"
 ### What "preview" means here
 
 - **Signing is final.** `sign` and `verify` use ML-DSA-65, a published standard (FIPS 204). The signatures are plain ML-DSA-65 behind a short header, and OpenSSL verifies them.
-- **Sealing follows a draft.** `seal` and `open` use HPKE (RFC 9180) with the hybrid post-quantum key encapsulation from draft-ietf-hpke-pq, which is not yet a final standard, built on a formally verified but pre-1.0 implementation. Sealed data carries a format version; later releases will keep reading this version, but may write a newer one.
+- **Sealing follows a draft.** `seal` and `open` use HPKE (RFC 9180) with the hybrid post-quantum key encapsulation from draft-ietf-hpke-pq, which is not yet a final standard. Sealed data carries a format version; later releases will keep reading this version, but may write a newer one.
+- **The library under it is young.** Sealing is built on `hpke-rs` and libcrux, both before version 1.0. Parts of libcrux are formally verified (ML-KEM-768, X25519, HKDF); its AES-GCM, SHA-3, the code that combines the two key exchanges, and its random number generator are not yet. QuantumKit's tests check the key encapsulation against the test vector published in the draft.
 - Until the standard is final and this code has had an independent security review, do not make a sealed file your only copy of anything, and keep private keys the way you would keep any secret: this release has no key rotation, hardware-backed storage or recovery.
-- One `seal` handles one piece of data up to 1 GiB, held in memory.
+- `seal`, `sign` and `verify` each handle one piece of data up to 1 GiB, held in memory. Anything larger is refused, never cut short.
 
 The byte formats are documented in [docs/sdk-format.md](docs/sdk-format.md).
 

@@ -3,6 +3,7 @@
   "version": "0.3.0",
   "description": "Post-quantum seal, open, sign and verify (preview: seal and open follow draft-ietf-hpke-pq)",
   "license": "Apache-2.0",
+  "private": true,
   "main": "index.js",
   "types": "index.d.ts",
   "files": ["index.js", "index.d.ts", "quantumkit.node"],

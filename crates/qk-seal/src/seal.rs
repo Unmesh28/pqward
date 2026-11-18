@@ -16,15 +16,19 @@ const AEAD: u16 = 0x0002;
 /// HPKE's `info` input: binds every envelope to this format.
 const INFO: &[u8] = b"quantumkit seal preview 1";
 
-/// Sizes fixed by the KEM.
+/// Sizes fixed by the KEM (draft-ietf-hpke-pq: Npk, Nsk, Nenc).
 const PUBLIC_KEY_LEN: usize = 1216;
+const PRIVATE_KEY_LEN: usize = 32;
 const ENCAPSULATION_LEN: usize = 1120;
 /// The AES-GCM authentication tag.
 const TAG_LEN: usize = 16;
 /// Tag, version, KEM, KDF, AEAD: the part of the envelope that says how it was made.
 const HEADER_LEN: usize = 11;
-/// The most that is sealed in one piece.
-const MAX_PLAINTEXT: usize = 1024 * 1024 * 1024;
+/// The most that is sealed in one piece: one gibibyte.
+pub const MAX_PLAINTEXT: usize = 1024 * 1024 * 1024;
+/// How much longer an envelope is than what it holds: the header, the length
+/// field, the key encapsulation and the authentication tag.
+pub const ENVELOPE_OVERHEAD: usize = HEADER_LEN + 2 + ENCAPSULATION_LEN + TAG_LEN;
 
 fn hpke() -> Result<Hpke<HpkeLibcrux>, Error> {
     Hpke::try_new(
@@ -69,6 +73,10 @@ fn associated_data(context: &[u8]) -> Vec<u8> {
 /// Encrypt `plaintext` so that only the holder of the matching private key can
 /// read it.
 ///
+/// This keeps the data secret and detects any change to the envelope. It does
+/// not say who made it: anyone with the public key can seal. To show where data
+/// came from, [`sign`](crate::sign) it as well.
+///
 /// `context` is not secret and is not stored in the result. It ties the envelope
 /// to a purpose (a file name, a record id): [`open`] succeeds only when given the
 /// same bytes. Pass an empty slice if there is none.
@@ -90,7 +98,9 @@ pub fn seal(recipient_public: &[u8], plaintext: &[u8], context: &[u8]) -> Result
             None,
             None,
         )
-        .map_err(|_| Error::Internal)?;
+        // The inputs were checked for kind and length, so what is left to fail
+        // is a key whose contents are not a valid public key.
+        .map_err(|_| Error::Malformed("the public key is not valid"))?;
     let encapsulation_len = u16::try_from(encapsulation.len()).map_err(|_| Error::Internal)?;
 
     let mut envelope = Vec::with_capacity(HEADER_LEN + 2 + encapsulation.len() + ciphertext.len());
@@ -106,9 +116,13 @@ pub fn seal(recipient_public: &[u8], plaintext: &[u8], context: &[u8]) -> Result
 ///
 /// Fails with [`Error::OpenFailed`] if the key is not the right one, the context
 /// differs, or a single bit of the envelope was changed. Nothing is returned in
-/// that case.
+/// that case. Success means the envelope is intact and was sealed to this key;
+/// it does not mean a particular person sealed it.
 pub fn open(recipient_private: &[u8], envelope: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
     let key = format::content(Kind::SealPrivateKey, KEM, recipient_private)?;
+    if key.len() != PRIVATE_KEY_LEN {
+        return Err(Error::Malformed("the key is the wrong length"));
+    }
 
     let rest = format::expect(Kind::Envelope, envelope)?;
     let (kem, rest) = format::read_u16(rest)?;

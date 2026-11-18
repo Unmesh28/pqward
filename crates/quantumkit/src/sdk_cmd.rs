@@ -8,12 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
-use qk_seal::{Error, KeyPair};
+use qk_seal::{Error, KeyPair, ENVELOPE_OVERHEAD, MAX_PLAINTEXT};
+use zeroize::Zeroizing;
 
 use crate::EXIT_USAGE;
 
-/// One more byte than `seal` accepts, so an oversized input is noticed, not truncated.
-const READ_LIMIT: u64 = 1024 * 1024 * 1024 + 1;
+/// The most data one command takes: a message to seal, sign or verify.
+const MESSAGE_LIMIT: u64 = MAX_PLAINTEXT as u64;
+/// An envelope holds a message of that size, plus its fixed overhead.
+const ENVELOPE_LIMIT: u64 = MESSAGE_LIMIT + ENVELOPE_OVERHEAD as u64;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum KeyKind {
@@ -110,30 +113,80 @@ fn read_file(path: &Path, what: &str) -> Result<Vec<u8>, Unusable> {
         .map_err(|error| unusable(format!("cannot read {what} {}: {error}", path.display())))
 }
 
-fn read_input(path: Option<&Path>) -> Result<Vec<u8>, Unusable> {
+/// A private key file. The bytes are wiped when the value is dropped.
+fn read_private_key(path: &Path) -> Result<Zeroizing<Vec<u8>>, Unusable> {
+    read_file(path, "the private key").map(Zeroizing::new)
+}
+
+fn too_large(limit: u64) -> Unusable {
+    unusable(format!(
+        "the input is larger than the {} bytes this release handles in one piece; nothing was done",
+        limit
+    ))
+}
+
+/// Read everything from `source`, refusing anything over `limit` bytes.
+///
+/// The input is never cut short: a signature or a seal over part of a file would
+/// look like one over the whole of it.
+fn read_limited(mut source: impl Read, limit: u64) -> Result<Vec<u8>, ReadFailure> {
     let mut data = Vec::new();
-    let read = match path {
-        Some(path) => std::fs::File::open(path)
-            .and_then(|file| file.take(READ_LIMIT).read_to_end(&mut data))
-            .map_err(|error| format!("cannot read {}: {error}", path.display())),
-        None => std::io::stdin()
-            .lock()
-            .take(READ_LIMIT)
-            .read_to_end(&mut data)
-            .map_err(|error| format!("cannot read standard input: {error}")),
+    // One byte past the limit is enough to know the input is too long.
+    source
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(ReadFailure::Io)?;
+    if u64::try_from(data.len()).unwrap_or(u64::MAX) > limit {
+        return Err(ReadFailure::TooLarge);
+    }
+    Ok(data)
+}
+
+enum ReadFailure {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+fn read_input(path: Option<&Path>, limit: u64) -> Result<Vec<u8>, Unusable> {
+    let (outcome, name) = match path {
+        Some(path) => {
+            let name = path.display().to_string();
+            let file = std::fs::File::open(path)
+                .map_err(|error| unusable(format!("cannot read {name}: {error}")))?;
+            // A file's size is known before any of it is read into memory.
+            let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+            if size > limit {
+                return Err(too_large(limit));
+            }
+            (read_limited(file, limit), name)
+        }
+        None => (
+            read_limited(std::io::stdin().lock(), limit),
+            "standard input".to_string(),
+        ),
     };
-    read.map(|_| data).map_err(unusable)
+    outcome.map_err(|failure| match failure {
+        ReadFailure::TooLarge => too_large(limit),
+        ReadFailure::Io(error) => unusable(format!("cannot read {name}: {error}")),
+    })
+}
+
+/// Write all of `data`, or say why not. Only a reader that went away (a closed
+/// pipe, as with `| head`) is not an error; a full disk is.
+fn write_all_to(mut sink: impl Write, data: &[u8]) -> std::io::Result<()> {
+    match sink.write_all(data).and_then(|()| sink.flush()) {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
 }
 
 fn write_output(path: Option<&Path>, data: &[u8]) -> Result<(), Unusable> {
     match path {
         Some(path) => std::fs::write(path, data)
             .map_err(|error| unusable(format!("cannot write {}: {error}", path.display()))),
-        // A closed pipe is the reader's choice, not a failure.
-        None => {
-            let _ = std::io::stdout().lock().write_all(data);
-            Ok(())
-        }
+        None => write_all_to(std::io::stdout().lock(), data)
+            .map_err(|error| unusable(format!("cannot write standard output: {error}"))),
     }
 }
 
@@ -164,12 +217,21 @@ fn create_new(path: &Path, data: &[u8], private: bool) -> Result<(), Unusable> {
             unusable(format!("cannot create {}: {error}", path.display()))
         }
     })?;
-    file.write_all(data)
-        .map_err(|error| unusable(format!("cannot write {}: {error}", path.display())))
+    file.write_all(data).map_err(|error| {
+        // Do not leave an empty or partial key behind: it would block the next
+        // attempt with "already exists".
+        let _ = std::fs::remove_file(path);
+        unusable(format!("cannot write {}: {error}", path.display()))
+    })
 }
 
 pub fn keygen(args: KeygenArgs) -> ExitCode {
     finish((|| {
+        if args.public == args.private {
+            return Err(unusable(
+                "the public and private keys must go to different files",
+            ));
+        }
         // Checked before any key is made, so a refusal leaves nothing behind.
         for path in [&args.public, &args.private] {
             if path.exists() {
@@ -197,7 +259,7 @@ pub fn keygen(args: KeygenArgs) -> ExitCode {
 pub fn seal(args: SealArgs) -> ExitCode {
     finish((|| {
         let key = read_file(&args.to, "the public key")?;
-        let plaintext = read_input(args.io.input.as_deref())?;
+        let plaintext = read_input(args.io.input.as_deref(), MESSAGE_LIMIT)?;
         let envelope = qk_seal::seal(&key, &plaintext, args.context.as_bytes()).map_err(sdk)?;
         write_output(args.io.output.as_deref(), &envelope)?;
         Ok(ExitCode::SUCCESS)
@@ -206,8 +268,8 @@ pub fn seal(args: SealArgs) -> ExitCode {
 
 pub fn open(args: OpenArgs) -> ExitCode {
     finish((|| {
-        let key = read_file(&args.key, "the private key")?;
-        let envelope = read_input(args.io.input.as_deref())?;
+        let key = read_private_key(&args.key)?;
+        let envelope = read_input(args.io.input.as_deref(), ENVELOPE_LIMIT)?;
         match qk_seal::open(&key, &envelope, args.context.as_bytes()) {
             Ok(plaintext) => {
                 write_output(args.io.output.as_deref(), &plaintext)?;
@@ -225,8 +287,8 @@ pub fn open(args: OpenArgs) -> ExitCode {
 
 pub fn sign(args: SignArgs) -> ExitCode {
     finish((|| {
-        let key = read_file(&args.key, "the private key")?;
-        let message = read_input(args.io.input.as_deref())?;
+        let key = read_private_key(&args.key)?;
+        let message = read_input(args.io.input.as_deref(), MESSAGE_LIMIT)?;
         let signature = qk_seal::sign(&key, &message).map_err(sdk)?;
         write_output(args.io.output.as_deref(), &signature)?;
         Ok(ExitCode::SUCCESS)
@@ -237,7 +299,7 @@ pub fn verify(args: VerifyArgs) -> ExitCode {
     finish((|| {
         let key = read_file(&args.key, "the public key")?;
         let signature = read_file(&args.signature, "the signature")?;
-        let message = read_input(args.input.as_deref())?;
+        let message = read_input(args.input.as_deref(), MESSAGE_LIMIT)?;
         match qk_seal::verify(&key, &message, &signature) {
             Ok(()) => {
                 println!("signature is valid");
@@ -250,4 +312,59 @@ pub fn verify(args: VerifyArgs) -> ExitCode {
             Err(other) => Err(sdk(other)),
         }
     })())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+
+    use super::*;
+
+    #[test]
+    fn reading_stops_at_the_limit_and_never_returns_part_of_the_input() {
+        let ten = [7u8; 10];
+        assert!(matches!(read_limited(&ten[..], 10), Ok(data) if data.len() == 10));
+        assert!(matches!(read_limited(&ten[..], 11), Ok(data) if data.len() == 10));
+        assert!(matches!(
+            read_limited(&ten[..], 9),
+            Err(ReadFailure::TooLarge)
+        ));
+        assert!(matches!(
+            read_limited(&ten[..], 0),
+            Err(ReadFailure::TooLarge)
+        ));
+        assert!(matches!(read_limited(&[][..], 0), Ok(data) if data.is_empty()));
+    }
+
+    #[test]
+    fn an_envelope_may_exceed_a_message_by_exactly_its_overhead() {
+        assert_eq!(MESSAGE_LIMIT, 1024 * 1024 * 1024);
+        assert_eq!(ENVELOPE_LIMIT, MESSAGE_LIMIT + 1149);
+    }
+
+    /// A writer that fails every write with the given kind of error.
+    struct Failing(io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(self.0))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_a_closed_pipe_is_forgiven_when_writing() {
+        assert!(write_all_to(Failing(io::ErrorKind::BrokenPipe), b"data").is_ok());
+        for kind in [
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::Other,
+            io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(write_all_to(Failing(kind), b"data").is_err(), "{kind:?}");
+        }
+        assert!(write_all_to(Vec::new(), b"data").is_ok());
+    }
 }

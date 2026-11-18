@@ -1,0 +1,17 @@
+# Third-party notices
+
+QuantumKit is licensed under Apache-2.0. It is built from open-source components under their own licences; `cargo deny check licenses` lists and enforces them. One of those licences asks that you be told where to find the source, which this file does.
+
+## Components under the Mozilla Public License 2.0
+
+The `seal` and `open` operations use these crates, unmodified, as published on crates.io:
+
+| Crate | Source |
+|---|---|
+| `hpke-rs` | https://crates.io/crates/hpke-rs |
+| `hpke-rs-crypto` | https://crates.io/crates/hpke-rs-crypto |
+| `hpke-rs-libcrux` | https://crates.io/crates/hpke-rs-libcrux |
+
+Their source code is available at those addresses under the terms of the Mozilla Public License, version 2.0 (https://www.mozilla.org/MPL/2.0/). The exact versions used in a given QuantumKit release are recorded in that release's `Cargo.lock`.
+
+The MPL applies to those crates' own files. It does not change the licence of QuantumKit's code.

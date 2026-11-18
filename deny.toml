@@ -19,13 +19,17 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-    { crate = "ring", reason = "aws-lc-rs is the only cryptographic backend" },
-    { crate = "ml-kem", reason = "aws-lc-rs is the only cryptographic backend" },
-    { crate = "ml-dsa", reason = "aws-lc-rs is the only cryptographic backend" },
+    # aws-lc-rs is the cryptographic backend. The one exception is HPKE, which it
+    # does not offer: hpke-rs on libcrux, allowed only as a dependency of qk-seal.
+    { crate = "ring", reason = "aws-lc-rs is the cryptographic backend" },
+    { crate = "ml-kem", reason = "unaudited; ML-KEM comes from aws-lc-rs or, for HPKE, libcrux" },
+    { crate = "ml-dsa", reason = "unaudited; ML-DSA comes from aws-lc-rs" },
     { crate = "oqs", reason = "liboqs is not for production use" },
     { crate = "oqs-sys", reason = "liboqs is not for production use" },
-    { crate = "openssl", reason = "aws-lc-rs is the only cryptographic backend" },
-    { crate = "openssl-sys", reason = "aws-lc-rs is the only cryptographic backend" },
+    { crate = "openssl", reason = "aws-lc-rs is the cryptographic backend" },
+    { crate = "openssl-sys", reason = "aws-lc-rs is the cryptographic backend" },
+    { crate = "hpke-rs", wrappers = ["qk-seal"], reason = "the second backend is confined to qk-seal" },
+    { crate = "hpke-rs-libcrux", wrappers = ["qk-seal", "hpke-rs"], reason = "the second backend is confined to qk-seal" },
 ]
 
 [licenses]
@@ -38,12 +42,17 @@ allow = [
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
     "Zlib",
-    # target-lexicon, a build-time dependency of the Python binding. Apache-2.0
-    # with an exception that only adds permissions.
-    "Apache-2.0 WITH LLVM-exception",
-    # hpke-rs. File-level copyleft: changes to its own files must be shared, which
-    # does not extend to code that merely uses it.
-    "MPL-2.0",
+]
+# Licences allowed for named crates only, so they cannot spread unnoticed.
+exceptions = [
+    # File-level copyleft: changes to these crates' own files must be shared, and
+    # recipients of a binary must be told where their source is (see
+    # THIRD-PARTY-NOTICES.md). It does not extend to code that uses them.
+    { crate = "hpke-rs", allow = ["MPL-2.0"] },
+    { crate = "hpke-rs-crypto", allow = ["MPL-2.0"] },
+    { crate = "hpke-rs-libcrux", allow = ["MPL-2.0"] },
+    # Build-time dependency of the Python binding. The exception only adds permissions.
+    { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 confidence-threshold = 0.9
 

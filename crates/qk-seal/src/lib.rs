@@ -7,9 +7,12 @@
 //!
 //! Nothing here is a new cryptographic design. `seal` and `open` are HPKE
 //! (RFC 9180) in base mode with the hybrid key encapsulation mechanism that
-//! `draft-ietf-hpke-pq` registers as MLKEM768-X25519, from the formally verified
-//! libcrux implementation. `sign` and `verify` are ML-DSA-65 (FIPS 204) from
-//! AWS-LC.
+//! `draft-ietf-hpke-pq` registers as MLKEM768-X25519, from `hpke-rs` on libcrux.
+//! `sign` and `verify` are ML-DSA-65 (FIPS 204) from AWS-LC.
+//!
+//! In libcrux, ML-KEM-768, X25519 and HKDF are formally verified. Its AES-GCM,
+//! its SHA-3, the code that combines the two key exchanges and its random number
+//! generator are not yet, by its own account; `hpke-rs` makes no such claim.
 //!
 //! # Preview
 //!
@@ -23,7 +26,7 @@ mod sign;
 
 use std::fmt;
 
-pub use seal::{generate_seal_key, open, seal};
+pub use seal::{generate_seal_key, open, seal, ENVELOPE_OVERHEAD, MAX_PLAINTEXT};
 pub use sign::{generate_sign_key, sign, verify};
 use zeroize::Zeroize;
 

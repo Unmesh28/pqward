@@ -59,7 +59,7 @@ jobs:
       - name: Package, checksum and sign
         run: |
           archive="quantumkit-${TAG}-linux-${{ matrix.arch }}.tar.gz"
-          tar -czf "$archive" quantumkit README.md LICENSE
+          tar -czf "$archive" quantumkit README.md LICENSE THIRD-PARTY-NOTICES.md
           sha256sum "$archive" > "$archive.sha256"
           cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
       - run: gh release upload "$TAG" quantumkit-*.tar.gz quantumkit-*.sha256 quantumkit-*.sigstore.json

@@ -1,5 +1,8 @@
 //! Python bindings. Every function forwards to `qk-seal`; nothing cryptographic
 //! happens here.
+//!
+//! Not published to PyPI. Build with `build.sh`; `pyproject.toml` is there for
+//! packaging with maturin and has not been exercised.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

@@ -24,5 +24,8 @@ export function generateSignKey(): KeyPair;
 /** Sign `message` with ML-DSA-65. */
 export function sign(privateKey: Uint8Array, message: Uint8Array): Buffer;
 
-/** `true` if the signature is valid for this message and key, `false` if not. */
+/**
+ * `true` if the signature is valid for this message and key, `false` if not.
+ * Throws if the key or the signature is not usable at all (wrong kind or length).
+ */
 export function verify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean;
