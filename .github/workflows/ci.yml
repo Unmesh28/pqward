@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Certificate verification is bypassed only in the scan verifier
+        run: |
+          ! grep -rn '\.dangerous()' crates --include='*.rs' | grep -v '^crates/qk-scan/src/verifier.rs'
+
+  supply-chain:
+    name: Dependency policy and advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo install --locked cargo-deny cargo-audit
+      - run: cargo deny check
+      - run: cargo audit
+
+  interop:
+    name: Interop with Caddy, nginx, Go and OpenSSL
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: tests/interop/run.sh
+
+  static-build:
+    name: Static build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the static binary into an empty image
+        run: >
+          docker buildx build --platform linux/${{ matrix.arch }}
+          -f deploy/docker/Dockerfile -t quantumkit:ci --load .
+      - name: Run it from the empty image
+        run: docker run --rm --platform linux/${{ matrix.arch }} quantumkit:ci --version

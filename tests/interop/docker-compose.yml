@@ -1,0 +1,46 @@
+# Independently implemented TLS servers for the interop tests.
+# Every port is bound to loopback only. Images are pinned by digest.
+name: quantumkit-interop
+
+services:
+  caddy:
+    # Caddy 2.11.9
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports: ["127.0.0.1:9441:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+
+  nginx-default:
+    # nginx 1.30.6 built with OpenSSL 3.5
+    image: &nginx nginx@sha256:901e593c95dc85f5a729f5765516321366ef4ac401821431d408897e95287d0a
+    ports: ["127.0.0.1:9442:443"]
+    volumes:
+      - ./nginx-default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/certs:ro
+
+  nginx-classical:
+    image: *nginx
+    ports: ["127.0.0.1:9443:443"]
+    volumes:
+      - ./nginx-classical.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/certs:ro
+
+  nginx-tls12:
+    image: *nginx
+    ports: ["127.0.0.1:9444:443"]
+    volumes:
+      - ./nginx-tls12.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/certs:ro
+
+  go:
+    build: ./go-peer
+    ports: ["127.0.0.1:9445:443"]
+    volumes:
+      - ./certs:/certs:ro
+
+  openssl:
+    build: ./openssl-peer
+    ports: ["127.0.0.1:9446:443"]
+    volumes:
+      - ./certs:/certs:ro

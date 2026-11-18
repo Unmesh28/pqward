@@ -1,0 +1,78 @@
+//! Interoperability with independently implemented TLS servers.
+//!
+//! These need the peers in `tests/interop/` to be running, so they are ignored by
+//! default. Run them with `tests/interop/run.sh`.
+
+use std::time::Duration;
+
+use qk_core::{Protection, TargetReport, TlsVersion};
+use qk_scan::{scan_target, ScanOptions, Target};
+
+async fn scan(port: u16) -> TargetReport {
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    let options = ScanOptions {
+        timeout: Duration::from_secs(5),
+        concurrency: 1,
+    };
+    scan_target(&target, &options).await
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn caddy_defaults_are_protected() {
+    let report = scan(9441).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert_eq!(report.pq_group.unwrap().value.name, "X25519MLKEM768");
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn nginx_defaults_are_protected() {
+    let report = scan(9442).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert!(report.server_software.unwrap().value.contains("nginx"));
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn nginx_with_classical_curves_is_not_protected() {
+    let report = scan(9443).await;
+    assert_eq!(
+        report.recorded_traffic,
+        Protection::NotProtected,
+        "{report:?}"
+    );
+    assert!(report.fix.unwrap().starts_with("Upgrade to nginx"));
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn nginx_tls12_only_is_not_protected_and_says_so() {
+    let report = scan(9444).await;
+    assert_eq!(
+        report.recorded_traffic,
+        Protection::NotProtected,
+        "{report:?}"
+    );
+    assert_eq!(report.max_tls_version.unwrap().value, TlsVersion::Tls12);
+    assert!(report.fix.unwrap().starts_with("Enable TLS 1.3 first"));
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn go_defaults_are_protected() {
+    let report = scan(9445).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert_eq!(report.pq_group.unwrap().value.name, "X25519MLKEM768");
+}
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn openssl_with_only_the_p256_hybrid_is_protected() {
+    let report = scan(9446).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert_eq!(report.pq_group.unwrap().value.name, "SecP256r1MLKEM768");
+}

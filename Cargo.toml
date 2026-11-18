@@ -11,9 +11,9 @@ license = "Apache-2.0"
 assert_cmd = "2"
 clap = { version = "4", features = ["derive"] }
 idna = "1"
-qk-core = { path = "crates/qk-core" }
-qk-scan = { path = "crates/qk-scan" }
-qk-testpeer = { path = "crates/qk-testpeer" }
+qk-core = { path = "crates/qk-core", version = "0.1.0" }
+qk-scan = { path = "crates/qk-scan", version = "0.1.0" }
+qk-testpeer = { path = "crates/qk-testpeer", version = "0.1.0" }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

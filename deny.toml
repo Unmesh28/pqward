@@ -1,0 +1,39 @@
+# Dependency policy, enforced in CI with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+# Known vulnerabilities are always an error. Unmaintained and yanked crates are too.
+unmaintained = "all"
+yanked = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { crate = "ring", reason = "aws-lc-rs is the only cryptographic backend" },
+    { crate = "ml-kem", reason = "aws-lc-rs is the only cryptographic backend" },
+    { crate = "ml-dsa", reason = "aws-lc-rs is the only cryptographic backend" },
+    { crate = "oqs", reason = "liboqs is not for production use" },
+    { crate = "oqs-sys", reason = "liboqs is not for production use" },
+    { crate = "openssl", reason = "aws-lc-rs is the only cryptographic backend" },
+    { crate = "openssl-sys", reason = "aws-lc-rs is the only cryptographic backend" },
+]
+
+[licenses]
+# Add a licence here only after reading it, and name it in the commit message.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
