@@ -5,7 +5,11 @@
 //! and proxy to upstream, are separate connections and are reported separately.
 
 mod config;
+mod tls;
 
 pub use config::{
     CertSource, ConfigError, Limits, Policy, ProxyConfig, Scheme, Settings, Upstream, UpstreamTls,
+};
+pub use tls::{
+    certificate_expiry, dev_certificate_der, key_file_warnings, server_config, TlsError,
 };

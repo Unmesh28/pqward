@@ -691,9 +691,15 @@ version = "0.1.0"
 dependencies = [
  "http",
  "qk-core",
+ "qk-scan",
+ "rcgen",
+ "rustls",
  "serde",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
  "toml",
+ "x509-parser",
 ]
 
 [[package]]
