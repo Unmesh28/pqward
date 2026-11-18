@@ -81,6 +81,8 @@ impl Default for Spec {
 /// A running peer. The listener and every open connection stop when this is dropped.
 pub struct Peer {
     pub addr: SocketAddr,
+    /// The certificate the peer presents, DER encoded.
+    pub cert_der: Vec<u8>,
     task: JoinHandle<()>,
 }
 
@@ -103,7 +105,8 @@ enum Mode {
 
 /// Start a peer on `127.0.0.1` with an OS-assigned port.
 pub async fn spawn(spec: Spec) -> Peer {
-    let acceptor = TlsAcceptor::from(Arc::new(server_config(&spec)));
+    let (config, cert_der) = server_config(&spec);
+    let acceptor = TlsAcceptor::from(Arc::new(config));
     let mode = match spec.behavior {
         Behavior::Http { server_header } => Mode::Http(server_header),
         Behavior::Silent => Mode::Silent,
@@ -124,10 +127,14 @@ pub async fn spawn(spec: Spec) -> Peer {
             connections.spawn(serve(stream, acceptor.clone(), mode));
         }
     });
-    Peer { addr, task }
+    Peer {
+        addr,
+        cert_der,
+        task,
+    }
 }
 
-fn server_config(spec: &Spec) -> ServerConfig {
+fn server_config(spec: &Spec) -> (ServerConfig, Vec<u8>) {
     let post_quantum: [&'static dyn SupportedKxGroup; 4] = [
         kx_group::X25519MLKEM768,
         kx_group::SECP256R1MLKEM768,
@@ -152,12 +159,14 @@ fn server_config(spec: &Spec) -> ServerConfig {
         ..aws_lc_rs::default_provider()
     };
     let (cert, key) = certificate(&spec.cert);
-    ServerConfig::builder_with_provider(Arc::new(provider))
+    let cert_der = cert.as_ref().to_vec();
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
-        .unwrap()
+        .unwrap();
+    (config, cert_der)
 }
 
 fn certificate(kind: &Cert) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {

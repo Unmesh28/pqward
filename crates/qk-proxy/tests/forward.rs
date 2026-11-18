@@ -1,3 +1,6 @@
+// Helpers outside #[test] functions unwrap too; a failure there should fail the test.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod common;
 
 use std::sync::atomic::Ordering;

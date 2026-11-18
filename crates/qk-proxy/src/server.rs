@@ -68,7 +68,11 @@ pub struct Running {
     stop: watch::Sender<bool>,
     accept_task: JoinHandle<()>,
     admin_task: JoinHandle<()>,
+    leg_task: JoinHandle<()>,
 }
+
+/// How often the upstream leg is observed again.
+const LEG_REFRESH: Duration = Duration::from_secs(60);
 
 /// Start a proxy. Fails before accepting anything if the configuration cannot be honoured.
 pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
@@ -111,8 +115,12 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
         config,
     });
 
+    // Look at the upstream once before serving, so the first log line is accurate.
+    observe_upstream(&shared).await;
+
     let (stop, stopped) = watch::channel(false);
     let admin_task = tokio::spawn(serve_admin(admin_listener, metrics, stopped.clone()));
+    let leg_task = tokio::spawn(refresh_leg(shared.clone(), stopped.clone()));
     let accept_task = tokio::spawn(accept_loop(listener, shared.clone(), stopped));
 
     Ok(Running {
@@ -122,7 +130,28 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
         stop,
         accept_task,
         admin_task,
+        leg_task,
     })
+}
+
+/// Record what a real handshake to the upstream negotiates. A failed observation
+/// leaves the previous description in place.
+async fn observe_upstream(shared: &Shared) {
+    if let Some(leg) = upstream::observe_leg(&shared.config).await {
+        *shared
+            .upstream_leg
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = leg;
+    }
+}
+
+async fn refresh_leg(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            () = stopped(&mut stop) => return,
+            () = tokio::time::sleep(LEG_REFRESH) => observe_upstream(&shared).await,
+        }
+    }
 }
 
 impl Running {
@@ -145,6 +174,7 @@ impl Running {
         let _ = self.stop.send(true);
         let _ = self.accept_task.await;
         let _ = self.admin_task.await;
+        let _ = self.leg_task.await;
     }
 }
 

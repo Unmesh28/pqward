@@ -30,9 +30,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - name: Certificate verification is bypassed only in the scan verifier
+      - name: Custom certificate verifiers exist only where reviewed
+        # The scan verifier records failures; the proxy pin verifier narrows trust to one key.
         run: |
-          ! grep -rn '\.dangerous()' crates --include='*.rs' | grep -v '^crates/qk-scan/src/verifier.rs'
+          ! grep -rn '\.dangerous()' crates --include='*.rs' \
+            | grep -v -e '^crates/qk-scan/src/verifier.rs' -e '^crates/qk-proxy/src/pin.rs'
 
   supply-chain:
     name: Dependency policy and advisories

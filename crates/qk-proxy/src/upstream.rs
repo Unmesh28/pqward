@@ -13,11 +13,17 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use qk_core::{Group, TlsVersion};
 use rustls::crypto::aws_lc_rs;
 use rustls::crypto::CryptoProvider;
-use rustls::{ClientConfig, RootCertStore};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ProtocolVersion, RootCertStore};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 
 use crate::config::{ProxyConfig, Scheme, UpstreamTls};
+use crate::pin;
 use crate::tls::{CLASSICAL, POST_QUANTUM};
 
 /// How long an idle upstream connection is kept for reuse.
@@ -32,12 +38,37 @@ pub(crate) fn tls_client_config(trust: &UpstreamTls) -> Result<ClientConfig, Str
         kx_groups: POST_QUANTUM.into_iter().chain(CLASSICAL).collect(),
         ..aws_lc_rs::default_provider()
     });
+    let algorithms = provider.signature_verification_algorithms;
     let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| format!("TLS setup failed: {error}"))?;
-    let _ = trust;
-    let roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+
+    if let Some(pin) = &trust.pin {
+        return Ok(pin::pinned(builder, pin, algorithms)?.with_no_client_auth());
+    }
+    let roots = match &trust.ca {
+        None => RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        },
+        Some(path) => {
+            let unreadable = |error: &dyn std::fmt::Display| {
+                format!("upstream_tls.ca: cannot read {}: {error}", path.display())
+            };
+            let mut roots = RootCertStore::empty();
+            let certificates =
+                CertificateDer::pem_file_iter(path).map_err(|error| unreadable(&error))?;
+            for certificate in certificates {
+                let certificate = certificate.map_err(|error| unreadable(&error))?;
+                roots.add(certificate).map_err(|error| unreadable(&error))?;
+            }
+            if roots.is_empty() {
+                return Err(format!(
+                    "upstream_tls.ca: {} contains no certificate",
+                    path.display()
+                ));
+            }
+            roots
+        }
     };
     Ok(builder.with_root_certificates(roots).with_no_client_auth())
 }
@@ -57,6 +88,41 @@ pub(crate) fn client(config: &ProxyConfig) -> Result<UpstreamClient, String> {
     Ok(Client::builder(TokioExecutor::new())
         .pool_idle_timeout(POOL_IDLE)
         .build(connector))
+}
+
+/// Longest a single observation of the upstream leg may take.
+const OBSERVE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Make one real TLS handshake to the upstream and describe what was negotiated.
+/// Returns `None` for a plaintext upstream, or when the handshake does not succeed.
+pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<String> {
+    if config.upstream.scheme != Scheme::Https {
+        return None;
+    }
+    let tls = Arc::new(tls_client_config(&config.upstream_tls).ok()?);
+    let name = ServerName::try_from(config.upstream.host.clone()).ok()?;
+    let limit = config.limits.upstream_timeout.min(OBSERVE_LIMIT);
+    let address = (config.upstream.host.as_str(), config.upstream.port);
+    let handshake = async {
+        let stream = TcpStream::connect(address).await.ok()?;
+        TlsConnector::from(tls).connect(name, stream).await.ok()
+    };
+    let stream = tokio::time::timeout(limit, handshake).await.ok()??;
+    let (_, session) = stream.get_ref();
+    let version = match session.protocol_version()? {
+        ProtocolVersion::TLSv1_3 => TlsVersion::Tls13,
+        _ => TlsVersion::Tls12,
+    };
+    let group = session
+        .negotiated_key_exchange_group()
+        .map(|group| Group::from_iana(u16::from(group.name())).name)
+        .unwrap_or_else(|| "unknown key exchange".to_string());
+    let trust = if config.upstream_tls.pin.is_some() {
+        "pinned"
+    } else {
+        "verified"
+    };
+    Some(format!("TLS {version}, {group}, {trust}"))
 }
 
 /// What is known about the upstream leg before any connection has been observed.

@@ -1,5 +1,5 @@
 //! Shared helpers: a throwaway certificate authority, an echoing upstream, and clients.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -18,7 +18,6 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use qk_proxy::{CertSource, Limits, Policy, ProxyConfig, Upstream, UpstreamTls};
 use rustls::crypto::aws_lc_rs::{self, kx_group};
-use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

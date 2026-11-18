@@ -1,3 +1,6 @@
+// Helpers outside #[test] functions unwrap too; a failure there should fail the test.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

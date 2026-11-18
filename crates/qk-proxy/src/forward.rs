@@ -195,11 +195,22 @@ fn set(headers: &mut HeaderMap, name: &'static str, value: &str) {
 }
 
 /// True when `failure` or anything in its source chain is a `T`.
+///
+/// An `io::Error` that wraps another error does not expose it through `source()`,
+/// so that wrapper is looked into explicitly. TLS failures arrive that way.
 fn caused_by<T: StdError + 'static>(failure: &(dyn StdError + 'static)) -> bool {
     let mut current = Some(failure);
     while let Some(error) = current {
         if error.is::<T>() {
             return true;
+        }
+        let wrapped = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
+        if let Some(inner) = wrapped {
+            if caused_by::<T>(inner) {
+                return true;
+            }
         }
         current = error.source();
     }
