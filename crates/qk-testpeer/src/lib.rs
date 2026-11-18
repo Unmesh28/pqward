@@ -48,6 +48,8 @@ pub enum Behavior {
     Silent,
     /// First TLS record over 600 bytes: hold the socket open and send nothing. Otherwise `Http`.
     DropLargeClientHello,
+    /// First TLS record over 600 bytes: close the connection without a reply. Otherwise `Http`.
+    CloseLargeClientHello,
     /// Replies to any hello with a fatal `protocol_version` alert, then closes.
     AlertProtocolVersion,
     /// Writes an SMTP greeting in plaintext; no TLS.
@@ -93,6 +95,7 @@ enum Mode {
     Http(Option<&'static str>),
     Silent,
     DropLargeClientHello,
+    CloseLargeClientHello,
     AlertProtocolVersion,
     PlaintextBanner,
     Hang,
@@ -105,6 +108,7 @@ pub async fn spawn(spec: Spec) -> Peer {
         Behavior::Http { server_header } => Mode::Http(server_header),
         Behavior::Silent => Mode::Silent,
         Behavior::DropLargeClientHello => Mode::DropLargeClientHello,
+        Behavior::CloseLargeClientHello => Mode::CloseLargeClientHello,
         Behavior::AlertProtocolVersion => Mode::AlertProtocolVersion,
         Behavior::PlaintextBanner => Mode::PlaintextBanner,
         Behavior::Hang => Mode::Hang,
@@ -189,6 +193,13 @@ async fn serve(mut stream: TcpStream, acceptor: TlsAcceptor, mode: Mode) {
         Mode::DropLargeClientHello => {
             if first_record_len(&stream).await > LARGE_HELLO_BYTES {
                 hold(stream).await;
+            } else {
+                serve_tls(stream, acceptor, Mode::Http(Some("nginx"))).await;
+            }
+        }
+        Mode::CloseLargeClientHello => {
+            if first_record_len(&stream).await > LARGE_HELLO_BYTES {
+                drop(stream);
             } else {
                 serve_tls(stream, acceptor, Mode::Http(Some("nginx"))).await;
             }

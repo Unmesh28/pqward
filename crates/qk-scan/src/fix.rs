@@ -10,11 +10,17 @@ const CADDY: &str = "Upgrade to Caddy 2.10 or later; hybrid key exchange is then
 const GENERIC: &str = "Upgrade this server's TLS library to one with X25519MLKEM768 support (OpenSSL 3.5+, Go 1.24+, Node.js 22.20+), or put a reverse proxy such as Caddy 2.10+ in front of it.";
 const TLS13_FIRST: &str = "Enable TLS 1.3 first; post-quantum key exchange needs it. Then: ";
 const HELLO_DROPPED: &str = "A post-quantum handshake to this server gets no reply while a classical one succeeds. A firewall or load balancer in front of it is probably dropping large TLS hello messages. Update or reconfigure that device, then scan again.";
+const HELLO_ABORTED: &str = "The connection was closed without a TLS reply when only post-quantum key exchange was offered, while a classical handshake succeeds. Either this server does not support post-quantum key exchange and closes instead of refusing, or a firewall or load balancer in front of it rejects large TLS hello messages. Check the server's TLS library version first, then the devices in front of it.";
+const PREFERS_CLASSICAL: &str = "This server supports post-quantum key exchange but prefers a classical one. Put X25519MLKEM768, the group browsers offer, first in its key-exchange group list.";
+const INCONSISTENT: &str = "Scan again. If the answer keeps changing, the servers behind this name are not all configured the same way.";
 const TOO_OLD: &str = "This server only speaks TLS 1.1 or older, which is too old to assess. Upgrade it to TLS 1.3 first.";
 
 /// The fix for a report, if there is something the operator can do.
 pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
     match (report.recorded_traffic, report.unknown_reason) {
+        (Protection::NotProtected, _) if report.pq_group.is_some() => {
+            Some(PREFERS_CLASSICAL.to_string())
+        }
         (Protection::NotProtected, _) => {
             let software = report
                 .server_software
@@ -43,6 +49,10 @@ pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
         (Protection::Unknown, Some(UnknownReason::PqHandshakeDropped)) => {
             Some(HELLO_DROPPED.to_string())
         }
+        (Protection::Unknown, Some(UnknownReason::PqHandshakeAborted)) => {
+            Some(HELLO_ABORTED.to_string())
+        }
+        (Protection::Unknown, Some(UnknownReason::Inconsistent)) => Some(INCONSISTENT.to_string()),
         (Protection::Unknown, Some(UnknownReason::TlsTooOld)) => Some(TOO_OLD.to_string()),
         _ => None,
     }

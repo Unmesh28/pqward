@@ -127,3 +127,40 @@ async fn many_targets_keep_input_order_under_low_concurrency() {
     let expected: Vec<String> = targets.iter().map(Target::to_string).collect();
     assert_eq!(seen, expected);
 }
+
+#[tokio::test]
+async fn closed_pq_hello_is_unknown_and_names_both_causes() {
+    let peer = spawn(Spec {
+        behavior: Behavior::CloseLargeClientHello,
+        ..Spec::default()
+    })
+    .await;
+    let report = scan_target(&t(&peer), &opts()).await;
+    assert_eq!(report.recorded_traffic, Protection::Unknown);
+    assert_eq!(
+        report.unknown_reason,
+        Some(UnknownReason::PqHandshakeAborted)
+    );
+    let fix = report.fix.unwrap();
+    assert!(fix.contains("does not support post-quantum key exchange"));
+    assert!(fix.contains("firewall or load balancer"));
+}
+
+#[tokio::test]
+async fn report_names_the_address_that_was_assessed() {
+    let peer = spawn(Spec::default()).await;
+    let report = scan_target(&t(&peer), &opts()).await;
+    assert_eq!(report.address, Some(peer.addr.to_string()));
+}
+
+#[tokio::test]
+async fn hybrid_only_server_is_protected() {
+    let peer = spawn(Spec {
+        groups: Groups::PostQuantum,
+        ..Spec::default()
+    })
+    .await;
+    let report = scan_target(&t(&peer), &opts()).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected);
+    assert_eq!(report.classical_accepted, Some(false));
+}

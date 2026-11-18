@@ -131,3 +131,18 @@ async fn unresolvable_host_is_unreachable() {
         "{result:?}"
     );
 }
+
+#[tokio::test]
+async fn connection_closed_without_a_tls_reply_is_aborted_not_rejected() {
+    let spec = || Spec {
+        behavior: Behavior::CloseLargeClientHello,
+        ..Spec::default()
+    };
+    let pq = run(spec(), Offer::PostQuantumOnly).await;
+    assert!(matches!(pq, ProbeResult::Aborted { .. }), "{pq:?}");
+    let classical = run(spec(), Offer::ClassicalOnly).await;
+    assert!(
+        matches!(classical, ProbeResult::Connected(_)),
+        "{classical:?}"
+    );
+}

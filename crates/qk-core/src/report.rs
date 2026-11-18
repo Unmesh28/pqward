@@ -45,9 +45,10 @@ impl<T> Finding<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protection {
-    /// A post-quantum key exchange was negotiated.
+    /// A client that offers what current browsers offer gets a post-quantum key exchange.
     Protected,
-    /// The server refused every post-quantum key exchange.
+    /// Such a client gets a classical key exchange: the server either refused every
+    /// post-quantum group, or supports one but chose a classical group instead.
     NotProtected,
     /// The scan could not find out.
     Unknown,
@@ -61,6 +62,11 @@ pub enum UnknownReason {
     TlsTooOld,
     /// A post-quantum handshake got no reply while a classical one succeeded.
     PqHandshakeDropped,
+    /// A post-quantum handshake was cut off without a TLS reply while a classical one
+    /// succeeded. Either the server or a device in front of it closed the connection.
+    PqHandshakeAborted,
+    /// The probes disagreed in a way one server would not, so no grade is safe to give.
+    Inconsistent,
     HandshakeFailed,
 }
 
@@ -79,6 +85,9 @@ pub enum Impersonation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TargetReport {
     pub target: String,
+    /// The one address all three probes were made to. A host name with several
+    /// addresses is assessed at this one only.
+    pub address: Option<String>,
     pub recorded_traffic: Protection,
     pub unknown_reason: Option<UnknownReason>,
     /// What the failing handshake reported, when the reason alone is not enough.
@@ -105,6 +114,7 @@ impl TargetReport {
     ) -> Self {
         TargetReport {
             target: target.into(),
+            address: None,
             recorded_traffic: Protection::Unknown,
             unknown_reason: Some(reason),
             detail,
@@ -191,5 +201,18 @@ mod tests {
         assert_eq!(json["value"], "nginx");
         assert_eq!(json["evidence"], "inferred");
         assert_eq!(Finding::observed(1).evidence, Evidence::Observed);
+    }
+
+    #[test]
+    fn new_unknown_reasons_and_address_serialize() {
+        let aborted =
+            TargetReport::unknown("a.example:443", UnknownReason::PqHandshakeAborted, None);
+        let json = serde_json::to_value(&aborted).unwrap();
+        assert_eq!(json["unknown_reason"], "pq_handshake_aborted");
+        assert!(json["address"].is_null());
+        assert_eq!(
+            serde_json::to_value(UnknownReason::Inconsistent).unwrap(),
+            "inconsistent"
+        );
     }
 }

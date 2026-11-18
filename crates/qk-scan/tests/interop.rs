@@ -76,3 +76,20 @@ async fn openssl_with_only_the_p256_hybrid_is_protected() {
     assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
     assert_eq!(report.pq_group.unwrap().value.name, "SecP256r1MLKEM768");
 }
+
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn nginx_that_prefers_classical_is_not_protected_despite_supporting_pq() {
+    let report = scan(9447).await;
+    assert_eq!(
+        report.recorded_traffic,
+        Protection::NotProtected,
+        "{report:?}"
+    );
+    assert_eq!(report.pq_group.unwrap().value.name, "X25519MLKEM768");
+    assert_eq!(report.preferred_group.unwrap().value.name, "X25519");
+    assert!(report
+        .fix
+        .unwrap()
+        .starts_with("This server supports post-quantum key exchange but prefers"));
+}

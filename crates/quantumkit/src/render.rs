@@ -54,9 +54,17 @@ fn render_target(out: &mut String, target: &TargetReport) {
             ("YES", trailer)
         }
         Protection::NotProtected => {
-            let trailer = match &target.preferred_group {
-                Some(group) => format!("server only accepts {} (observed)", group.value.name),
-                None => "server refused every post-quantum key exchange (observed)".to_string(),
+            let trailer = match (&target.pq_group, &target.preferred_group) {
+                (Some(capable), Some(chosen)) => format!(
+                    "supports {} but chooses {} when a client offers both (observed)",
+                    capable.value.name, chosen.value.name
+                ),
+                (_, Some(group)) => {
+                    format!("server only accepts {} (observed)", group.value.name)
+                }
+                (_, None) => {
+                    "server refused every post-quantum key exchange (observed)".to_string()
+                }
             };
             ("NO", trailer)
         }
@@ -65,6 +73,10 @@ fn render_target(out: &mut String, target: &TargetReport) {
                 Some(UnknownReason::Unreachable) => "could not connect",
                 Some(UnknownReason::TlsTooOld) => "server only speaks TLS 1.1 or older",
                 Some(UnknownReason::PqHandshakeDropped) => "post-quantum handshake got no reply",
+                Some(UnknownReason::PqHandshakeAborted) => {
+                    "connection closed during the post-quantum handshake"
+                }
+                Some(UnknownReason::Inconsistent) => "answers differed between connections",
                 Some(UnknownReason::HandshakeFailed) | None => {
                     target.detail.as_deref().unwrap_or("handshake failed")
                 }
@@ -73,20 +85,35 @@ fn render_target(out: &mut String, target: &TargetReport) {
         }
     };
     status_line(out, "Recorded-traffic protection", status, &trailer);
+    if target.recorded_traffic == Protection::Protected && target.classical_accepted == Some(true) {
+        plain_line(
+            out,
+            "Older clients",
+            "still get classical key exchange (observed)",
+        );
+    }
 
-    let certificate = match &target.certificate {
-        Some(certificate) => format!(
-            "certificate is {} (observed)",
-            certificate.value.key_algorithm
-        ),
-        None => "no certificate was seen".to_string(),
-    };
-    match target.impersonation {
-        Impersonation::PostQuantum => {
-            status_line(out, "Future-impersonation safety", "YES", &certificate);
+    let label = "Future-impersonation safety";
+    let key = target
+        .certificate
+        .as_ref()
+        .map(|certificate| &certificate.value);
+    match (target.impersonation, key) {
+        (Impersonation::PostQuantum, Some(key)) => {
+            let trailer = format!("certificate is {} (observed)", key.key_algorithm);
+            status_line(out, label, "YES", &trailer);
         }
-        Impersonation::NotYet => {
-            status_line(out, "Future-impersonation safety", "NOT YET", &certificate);
+        (Impersonation::NotYet, Some(key)) if key.post_quantum => {
+            // A post-quantum key does not help while a classical signature vouches for it.
+            let trailer = format!(
+                "key is {} but the certificate chain is signed with a classical algorithm (observed)",
+                key.key_algorithm
+            );
+            status_line(out, label, "NOT YET", &trailer);
+        }
+        (Impersonation::NotYet, Some(key)) => {
+            let trailer = format!("certificate is {} (observed)", key.key_algorithm);
+            status_line(out, label, "NOT YET", &trailer);
             let _ = writeln!(
                 out,
                 "{:indent$}Nothing to do: public certificate authorities do not issue post-quantum certificates yet.",
@@ -94,9 +121,7 @@ fn render_target(out: &mut String, target: &TargetReport) {
                 indent = 2 + LABEL_WIDTH + STATUS_WIDTH
             );
         }
-        Impersonation::Unknown => {
-            status_line(out, "Future-impersonation safety", "UNKNOWN", &certificate);
-        }
+        _ => status_line(out, label, "UNKNOWN", "no certificate was seen"),
     }
 
     if let Some(problem) = &target.certificate_error {
@@ -336,5 +361,69 @@ Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
             render(&report_with(vec![])),
             "Scanned 0 targets: 0 protected, 0 not protected, 0 could not be assessed\n"
         );
+    }
+
+    #[test]
+    fn server_that_prefers_classical_is_explained() {
+        let report = TargetReport {
+            pq_group: Some(Finding::observed(Group::from_iana(0x11EC))),
+            ..not_protected_nginx()
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains(
+            "NO        supports X25519MLKEM768 but chooses X25519 when a client offers both (observed)\n"
+        ));
+    }
+
+    #[test]
+    fn protected_target_that_still_accepts_classical_says_so() {
+        let accepts = TargetReport {
+            classical_accepted: Some(true),
+            ..protected()
+        };
+        let out = render(&report_with(vec![accepts]));
+        assert!(out.contains(
+            "  Older clients                 still get classical key exchange (observed)\n"
+        ));
+
+        let refuses = TargetReport {
+            classical_accepted: Some(false),
+            ..protected()
+        };
+        assert!(!render(&report_with(vec![refuses])).contains("Older clients"));
+        assert!(!render(&report_with(vec![not_protected_nginx()])).contains("Older clients"));
+    }
+
+    #[test]
+    fn new_unknown_reasons_are_worded() {
+        let inconsistent =
+            TargetReport::unknown("lb.example.com:443", UnknownReason::Inconsistent, None);
+        let aborted = TargetReport::unknown(
+            "fw.example.com:443",
+            UnknownReason::PqHandshakeAborted,
+            None,
+        );
+        let out = render(&report_with(vec![inconsistent, aborted]));
+        assert!(out.contains("UNKNOWN   answers differed between connections\n"));
+        assert!(out.contains("UNKNOWN   connection closed during the post-quantum handshake\n"));
+    }
+
+    #[test]
+    fn post_quantum_key_with_a_classical_chain_is_not_yet_and_says_why() {
+        let report = TargetReport {
+            impersonation: Impersonation::NotYet,
+            certificate: Some(Finding::observed(CertInfo {
+                key_algorithm: "ML-DSA-65".to_string(),
+                signature_algorithm: "ECDSA with SHA-256".to_string(),
+                not_after: "2027-01-01T00:00:00Z".to_string(),
+                post_quantum: true,
+            })),
+            ..protected()
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains(
+            "NOT YET   key is ML-DSA-65 but the certificate chain is signed with a classical algorithm (observed)\n"
+        ));
+        assert!(!out.contains("Nothing to do"));
     }
 }

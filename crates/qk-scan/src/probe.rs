@@ -2,18 +2,19 @@
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use qk_core::{Group, TlsVersion};
 use rustls::pki_types::ServerName;
-use rustls::{AlertDescription, InvalidMessage, PeerIncompatible, ProtocolVersion};
+use rustls::{AlertDescription, ClientConfig, InvalidMessage, PeerIncompatible, ProtocolVersion};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::http::server_header;
 use crate::target::Target;
-use crate::verifier::client_config;
+use crate::verifier::{client_config, RecordingVerifier};
 
 /// Which key-exchange groups the probe offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub struct Connected {
     pub tls_version: TlsVersion,
     pub group: Option<Group>,
     pub leaf_cert_der: Option<Vec<u8>>,
+    /// The other certificates the server sent, in the order it sent them.
+    pub intermediates_der: Vec<Vec<u8>>,
     pub cert_error: Option<String>,
     pub server_header: Option<String>,
 }
@@ -45,10 +48,40 @@ pub enum Stage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeResult {
     Connected(Connected),
-    Rejected { detail: String },
+    /// The peer answered in TLS and refused: an alert, or an incompatible reply.
+    Rejected {
+        detail: String,
+    },
+    /// The connection ended during the handshake with no TLS reply. This is not
+    /// evidence of a refusal: a device in front of the server may have cut it.
+    Aborted {
+        detail: String,
+    },
     TlsTooOld,
-    TimedOut { during: Stage },
-    Unreachable { detail: String },
+    TimedOut {
+        during: Stage,
+    },
+    Unreachable {
+        detail: String,
+    },
+}
+
+/// Why no TCP connection could be made. Kept small so it is cheap to return.
+#[derive(Debug)]
+pub(crate) enum ConnectFailure {
+    Unreachable(String),
+    TimedOut,
+}
+
+impl From<ConnectFailure> for ProbeResult {
+    fn from(failure: ConnectFailure) -> Self {
+        match failure {
+            ConnectFailure::Unreachable(detail) => ProbeResult::Unreachable { detail },
+            ConnectFailure::TimedOut => ProbeResult::TimedOut {
+                during: Stage::Connect,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -66,36 +99,66 @@ const NOT_TLS: &str = "No TLS service answered on this port";
 
 /// Perform one handshake and report what happened.
 pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeResult {
+    match resolve(target, opts.timeout).await {
+        Ok(addresses) => probe_addresses(target, &addresses, offer, opts).await.0,
+        Err(failure) => failure.into(),
+    }
+}
+
+/// Look up the addresses of a target.
+pub(crate) async fn resolve(
+    target: &Target,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, ConnectFailure> {
+    let lookup = tokio::net::lookup_host((target.host.as_str(), target.port));
+    match tokio::time::timeout(timeout, lookup).await {
+        Ok(Ok(addresses)) => Ok(addresses.collect()),
+        Ok(Err(error)) => Err(ConnectFailure::Unreachable(format!(
+            "could not resolve host name: {error}"
+        ))),
+        Err(_) => Err(ConnectFailure::TimedOut),
+    }
+}
+
+/// Perform one handshake against the first of `addresses` that accepts a connection.
+/// Also returns that address, so later probes of the same target can be made to it.
+pub(crate) async fn probe_addresses(
+    target: &Target,
+    addresses: &[SocketAddr],
+    offer: Offer,
+    opts: &ProbeOptions,
+) -> (ProbeResult, Option<SocketAddr>) {
     let rejected = |detail: String| ProbeResult::Rejected { detail };
 
     let (config, verifier) = match client_config(offer) {
         Ok(pair) => pair,
-        Err(error) => return rejected(error.to_string()),
+        Err(error) => return (rejected(error.to_string()), None),
     };
     let server_name = match ServerName::try_from(target.host.clone()) {
         Ok(name) => name,
-        Err(error) => return rejected(error.to_string()),
+        Err(error) => return (rejected(error.to_string()), None),
     };
-
-    let lookup = tokio::net::lookup_host((target.host.as_str(), target.port));
-    let addresses: Vec<SocketAddr> = match tokio::time::timeout(opts.timeout, lookup).await {
-        Ok(Ok(addresses)) => addresses.collect(),
-        Ok(Err(error)) => {
-            return ProbeResult::Unreachable {
-                detail: format!("could not resolve host name: {error}"),
-            }
-        }
-        Err(_) => {
-            return ProbeResult::TimedOut {
-                during: Stage::Connect,
-            }
-        }
-    };
-    let stream = match connect_first(&addresses, opts.timeout).await {
+    let stream = match connect_first(addresses, opts.timeout).await {
         Ok(stream) => stream,
-        Err(result) => return result,
+        Err(failure) => return (failure.into(), None),
     };
+    let address = stream.peer_addr().ok();
+    (
+        handshake(target, server_name, stream, config, &verifier, offer, opts).await,
+        address,
+    )
+}
 
+async fn handshake(
+    target: &Target,
+    server_name: ServerName<'static>,
+    stream: TcpStream,
+    config: Arc<ClientConfig>,
+    verifier: &RecordingVerifier,
+    offer: Offer,
+    opts: &ProbeOptions,
+) -> ProbeResult {
+    let rejected = |detail: String| ProbeResult::Rejected { detail };
     let connector = TlsConnector::from(config);
     let mut tls =
         match tokio::time::timeout(opts.timeout, connector.connect(server_name, stream)).await {
@@ -124,6 +187,16 @@ pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeR
                 .peer_certificates()
                 .and_then(|chain| chain.first())
                 .map(|leaf| leaf.as_ref().to_vec()),
+            intermediates_der: connection
+                .peer_certificates()
+                .map(|chain| {
+                    chain
+                        .iter()
+                        .skip(1)
+                        .map(|certificate| certificate.as_ref().to_vec())
+                        .collect()
+                })
+                .unwrap_or_default(),
             cert_error: verifier.take_error(),
             server_header: None,
         }
@@ -142,7 +215,7 @@ pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeR
 pub(crate) async fn connect_first(
     addresses: &[SocketAddr],
     timeout: Duration,
-) -> Result<TcpStream, ProbeResult> {
+) -> Result<TcpStream, ConnectFailure> {
     let deadline = Instant::now() + timeout;
     let mut refusal = None;
     for (index, address) in addresses.iter().enumerate() {
@@ -158,13 +231,11 @@ pub(crate) async fn connect_first(
         }
     }
     Err(match refusal {
-        Some(detail) => ProbeResult::Unreachable { detail },
-        None if addresses.is_empty() => ProbeResult::Unreachable {
-            detail: "host name did not resolve to any address".to_string(),
-        },
-        None => ProbeResult::TimedOut {
-            during: Stage::Connect,
-        },
+        Some(detail) => ConnectFailure::Unreachable(detail),
+        None if addresses.is_empty() => {
+            ConnectFailure::Unreachable("host name did not resolve to any address".to_string())
+        }
+        None => ConnectFailure::TimedOut,
     })
 }
 
@@ -175,12 +246,14 @@ fn classify_handshake_error(error: &std::io::Error, offer: Offer) -> ProbeResult
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
     else {
-        return match error.kind() {
+        // No TLS-level answer at all. Who ended the connection is not knowable from here.
+        let detail = match error.kind() {
             ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => {
-                rejected("server closed the connection during the handshake".to_string())
+                "connection closed during the handshake".to_string()
             }
-            _ => rejected(error.to_string()),
+            _ => error.to_string(),
         };
+        return ProbeResult::Aborted { detail };
     };
     let version_refused = matches!(
         tls_error,
@@ -220,6 +293,6 @@ mod tests {
     #[tokio::test]
     async fn no_addresses_is_unreachable() {
         let result = connect_first(&[], Duration::from_millis(800)).await;
-        assert!(matches!(result, Err(ProbeResult::Unreachable { .. })));
+        assert!(matches!(result, Err(ConnectFailure::Unreachable(_))));
     }
 }

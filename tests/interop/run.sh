@@ -12,7 +12,7 @@ cleanup() {
 trap cleanup EXIT
 docker compose up -d --build --wait
 
-for port in 9441 9442 9443 9444 9445 9446; do
+for port in 9441 9442 9443 9444 9445 9446 9447; do
   tries=0
   until nc -z 127.0.0.1 "$port" 2>/dev/null; do
     tries=$((tries + 1))

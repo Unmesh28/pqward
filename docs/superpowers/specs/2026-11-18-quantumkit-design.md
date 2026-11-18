@@ -145,7 +145,11 @@ api.example.com:8443
 Behavior:
 
 - Targets are hostnames or `host:port`, given as arguments or in a file. v0.1 does not sweep address ranges.
-- "Post-quantum group" means any standardized post-quantum key exchange the crypto backend supports: the three RFC 10024 hybrids (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024) and standalone ML-KEM groups. A server that negotiates any of them has recorded-traffic protection; the report names which one. The spike confirms the exact list the backend offers. (My call.)
+- "Post-quantum group" means any standardized post-quantum key exchange the crypto backend supports: the three RFC 10024 hybrids (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024) and standalone ML-KEM groups. The report names which one was negotiated. The spike confirms the exact list the backend offers. (My call.)
+- "Protected" describes what a client offering what current browsers offer actually gets. A server that supports a post-quantum group but chooses a classical one for such a client is "not protected", with the fix "put the post-quantum group first". A server that accepts only post-quantum groups is protected. (Added after the v0.1a review found the first version graded such a server YES.)
+- "Not protected" needs an observed TLS refusal. A probe that is cut off without a TLS reply, or probes that disagree with each other, give "could not be assessed".
+- All three handshakes for a target go to one resolved address, which the JSON report names.
+- "Future-impersonation safety" is YES only when the leaf key and every signature in the presented chain are post-quantum.
 - Per target, up to three handshakes: (1) offer only post-quantum groups, to learn whether one is supported; (2) offer the default set, to learn what the server prefers; (3) offer classical groups only, to learn whether classical is still accepted. Record TLS version and negotiated group from each.
 - Each target ends in one of three states: protected, not protected, or could not be assessed (unreachable, TLS 1.1 or older, or a post-quantum handshake that times out while classical succeeds).
 - Read the leaf certificate's key type and signature algorithm. A scan must still complete against an invalid certificate and report the validation failure as a finding, so the scan path uses a recording verifier. That verifier is never reachable from the proxy.

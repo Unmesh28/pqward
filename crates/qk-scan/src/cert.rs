@@ -60,6 +60,23 @@ pub fn inspect(der: &[u8]) -> Option<CertInfo> {
     })
 }
 
+/// True only if the leaf and every intermediate the server presented use a
+/// post-quantum key and carry a post-quantum signature.
+///
+/// One classical signature anywhere is enough for a forger: whoever can forge it
+/// can issue themselves a certificate, whatever key the real leaf uses.
+pub(crate) fn chain_is_post_quantum(leaf: &[u8], intermediates: &[Vec<u8>]) -> bool {
+    std::iter::once(leaf)
+        .chain(intermediates.iter().map(Vec::as_slice))
+        .all(|der| {
+            X509Certificate::from_der(der).is_ok_and(|(_, cert)| {
+                let key = cert.public_key().algorithm.algorithm.to_id_string();
+                let signature = cert.signature_algorithm.algorithm.to_id_string();
+                ml_dsa_name(&key).is_some() && ml_dsa_name(&signature).is_some()
+            })
+        })
+}
+
 /// Seconds since the Unix epoch at which the certificate expires.
 pub(crate) fn expiry_timestamp(der: &[u8]) -> Option<i64> {
     let (_, cert) = X509Certificate::from_der(der).ok()?;
@@ -105,7 +122,48 @@ fn rfc3339_utc(timestamp: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::rfc3339_utc;
+    use super::{chain_is_post_quantum, inspect, rfc3339_utc};
+
+    const PQ_SELF_SIGNED: &[u8] = include_bytes!("../tests/fixtures/mldsa65-self-signed.der");
+    const PQ_KEY_CLASSICAL_ISSUER: &[u8] =
+        include_bytes!("../tests/fixtures/mldsa65-signed-by-ecdsa.der");
+    const CLASSICAL_CA: &[u8] = include_bytes!("../tests/fixtures/ecdsa-p256-ca.der");
+
+    #[test]
+    fn describes_an_ml_dsa_certificate() {
+        let info = inspect(PQ_SELF_SIGNED).unwrap();
+        assert_eq!(info.key_algorithm, "ML-DSA-65");
+        assert_eq!(info.signature_algorithm, "ML-DSA-65");
+        assert!(info.post_quantum);
+    }
+
+    #[test]
+    fn a_post_quantum_key_signed_classically_keeps_both_facts() {
+        let info = inspect(PQ_KEY_CLASSICAL_ISSUER).unwrap();
+        assert_eq!(info.key_algorithm, "ML-DSA-65");
+        assert_eq!(info.signature_algorithm, "ECDSA with SHA-256");
+        assert!(info.post_quantum);
+    }
+
+    #[test]
+    fn a_chain_is_post_quantum_only_if_every_key_and_signature_is() {
+        assert!(chain_is_post_quantum(PQ_SELF_SIGNED, &[]));
+        assert!(chain_is_post_quantum(
+            PQ_SELF_SIGNED,
+            &[PQ_SELF_SIGNED.to_vec()]
+        ));
+        // Leaf key is post-quantum, but a classical authority signed it.
+        assert!(!chain_is_post_quantum(PQ_KEY_CLASSICAL_ISSUER, &[]));
+        // A classical certificate anywhere in the presented chain.
+        assert!(!chain_is_post_quantum(
+            PQ_SELF_SIGNED,
+            &[CLASSICAL_CA.to_vec()]
+        ));
+        assert!(!chain_is_post_quantum(CLASSICAL_CA, &[]));
+        // Anything that does not parse cannot be vouched for.
+        assert!(!chain_is_post_quantum(PQ_SELF_SIGNED, &[vec![0x30, 0x00]]));
+        assert!(!chain_is_post_quantum(&[], &[]));
+    }
 
     #[test]
     fn formats_known_instants() {

@@ -8,7 +8,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::assess::assess;
-use crate::probe::{probe, Offer, ProbeOptions, ProbeResult, Stage};
+use crate::probe::{probe_addresses, resolve, Offer, ProbeOptions, ProbeResult};
 use crate::target::Target;
 
 #[derive(Debug, Clone)]
@@ -21,8 +21,9 @@ pub struct ScanOptions {
 
 /// Scan one target.
 ///
-/// The three handshakes run one after another so a scan never looks like a flood
-/// to the server. If the first cannot even connect, the others are not attempted.
+/// The three handshakes run one after another, to one address, so a scan never
+/// looks like a flood to the server. If the first cannot even connect, the others
+/// are not attempted.
 pub async fn scan_target(target: &Target, opts: &ScanOptions) -> TargetReport {
     let plain = ProbeOptions {
         timeout: opts.timeout,
@@ -33,20 +34,26 @@ pub async fn scan_target(target: &Target, opts: &ScanOptions) -> TargetReport {
         ..plain.clone()
     };
 
-    let pq = probe(target, Offer::PostQuantumOnly, &plain).await;
-    let no_connection = matches!(
-        pq,
-        ProbeResult::Unreachable { .. }
-            | ProbeResult::TimedOut {
-                during: Stage::Connect
-            }
-    );
-    if no_connection {
+    // Resolve once and make all three handshakes to one address. A name with
+    // several addresses could otherwise answer each probe from a different server.
+    let addresses = match resolve(target, opts.timeout).await {
+        Ok(addresses) => addresses,
+        Err(failure) => {
+            let result = ProbeResult::from(failure);
+            return assess(target, &result, &result, &result);
+        }
+    };
+    let (pq, address) = probe_addresses(target, &addresses, Offer::PostQuantumOnly, &plain).await;
+    let Some(address) = address else {
         return assess(target, &pq, &pq, &pq);
-    }
-    let default = probe(target, Offer::Default, &with_header).await;
-    let classical = probe(target, Offer::ClassicalOnly, &plain).await;
-    assess(target, &pq, &default, &classical)
+    };
+    let pinned = [address];
+    let (default, _) = probe_addresses(target, &pinned, Offer::Default, &with_header).await;
+    let (classical, _) = probe_addresses(target, &pinned, Offer::ClassicalOnly, &plain).await;
+
+    let mut report = assess(target, &pq, &default, &classical);
+    report.address = Some(address.to_string());
+    report
 }
 
 /// Scan many targets concurrently. The report lists them in input order.

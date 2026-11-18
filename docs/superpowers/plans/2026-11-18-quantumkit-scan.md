@@ -663,15 +663,21 @@ impl ScanReport { pub fn exit_code(&self) -> u8 }
 
 - Produces, in `qk_scan`: `pub fn assess(target: &Target, pq: &ProbeResult, default: &ProbeResult, classical: &ProbeResult) -> TargetReport` and `pub(crate) fn fix_for(r: &TargetReport) -> Option<String>`.
 
-Grading rules, first match wins:
+Grading rules, first match wins (revised after the whole-branch review; the first version graded on the post-quantum probe alone and gave YES to a server that hands browsers a classical group):
 
-| `pq` | `default` / `classical` | `recorded_traffic` | `unknown_reason` |
+| Browser-like probe (`default`) | Post-quantum-only probe (`pq`) | `recorded_traffic` | `unknown_reason` |
 |---|---|---|---|
-| `Connected` | any | `Protected` | |
-| `TimedOut{Handshake}` | either `Connected` | `Unknown` | `PqHandshakeDropped` |
-| `Rejected` or `TimedOut` | either `Connected` | `NotProtected` | |
-| any | either `TlsTooOld` | `Unknown` | `TlsTooOld` |
-| `Unreachable` or `TimedOut{Connect}` | neither `Connected` | `Unknown` | `Unreachable` |
+| `Connected`, post-quantum group | `Connected`, post-quantum group | `Protected` | |
+| `Connected`, post-quantum group | anything else | `Unknown` | `Inconsistent` |
+| `Connected`, classical group | `Connected`, post-quantum group | `NotProtected` (prefers classical) | |
+| `Rejected` | `Connected`, post-quantum group | `Protected` (accepts nothing classical) | |
+| other failure | `Connected`, post-quantum group | `Unknown` | `Inconsistent` |
+| `default` or `classical` `Connected` | `Rejected` (a TLS answer) | `NotProtected` | |
+| `default` or `classical` `Connected` | `TimedOut{Handshake}` | `Unknown` | `PqHandshakeDropped` |
+| `default` or `classical` `Connected` | `Aborted` (closed, no TLS reply) | `Unknown` | `PqHandshakeAborted` |
+| `default` or `classical` `Connected` | never connected | `Unknown` | `Inconsistent` |
+| either `TlsTooOld` | | `Unknown` | `TlsTooOld` |
+| | `Unreachable` or `TimedOut{Connect}` | `Unknown` | `Unreachable` |
 | otherwise | | `Unknown` | `HandshakeFailed` |
 
 Other fields: `preferred_group`, `max_tls_version`, `server_software` come from `default` when connected; certificate fields from the first connected probe in the order default, pq, classical; `classical_accepted` is `Some(true)` when `classical` connected, `Some(false)` when rejected, else `None`; `impersonation` is `PostQuantum` if the certificate is post-quantum, `NotYet` if there is another certificate, else `Unknown`.
