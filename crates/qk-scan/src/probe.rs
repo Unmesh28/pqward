@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
+use crate::http::server_header;
 use crate::target::Target;
 use crate::verifier::client_config;
 
@@ -57,6 +58,9 @@ pub struct ProbeOptions {
     pub fetch_server_header: bool,
 }
 
+/// Longest wait for a reply to the server-software request.
+const SERVER_HEADER_LIMIT: Duration = Duration::from_secs(3);
+
 /// Shown when the peer answers with something other than TLS.
 const NOT_TLS: &str = "No TLS service answered on this port";
 
@@ -93,35 +97,42 @@ pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeR
     };
 
     let connector = TlsConnector::from(config);
-    let tls = match tokio::time::timeout(opts.timeout, connector.connect(server_name, stream)).await
-    {
-        Ok(Ok(tls)) => tls,
-        Ok(Err(error)) => return classify_handshake_error(&error, offer),
-        Err(_) => {
-            return ProbeResult::TimedOut {
-                during: Stage::Handshake,
+    let mut tls =
+        match tokio::time::timeout(opts.timeout, connector.connect(server_name, stream)).await {
+            Ok(Ok(tls)) => tls,
+            Ok(Err(error)) => return classify_handshake_error(&error, offer),
+            Err(_) => {
+                return ProbeResult::TimedOut {
+                    during: Stage::Handshake,
+                }
             }
+        };
+
+    let mut connected = {
+        let (_, connection) = tls.get_ref();
+        let tls_version = match connection.protocol_version() {
+            Some(ProtocolVersion::TLSv1_3) => TlsVersion::Tls13,
+            Some(ProtocolVersion::TLSv1_2) => TlsVersion::Tls12,
+            other => return rejected(format!("unexpected protocol version {other:?}")),
+        };
+        Connected {
+            tls_version,
+            group: connection
+                .negotiated_key_exchange_group()
+                .map(|group| Group::from_iana(u16::from(group.name()))),
+            leaf_cert_der: connection
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .map(|leaf| leaf.as_ref().to_vec()),
+            cert_error: verifier.take_error(),
+            server_header: None,
         }
     };
-
-    let (_, connection) = tls.get_ref();
-    let tls_version = match connection.protocol_version() {
-        Some(ProtocolVersion::TLSv1_3) => TlsVersion::Tls13,
-        Some(ProtocolVersion::TLSv1_2) => TlsVersion::Tls12,
-        other => return rejected(format!("unexpected protocol version {other:?}")),
-    };
-    ProbeResult::Connected(Connected {
-        tls_version,
-        group: connection
-            .negotiated_key_exchange_group()
-            .map(|group| Group::from_iana(u16::from(group.name()))),
-        leaf_cert_der: connection
-            .peer_certificates()
-            .and_then(|chain| chain.first())
-            .map(|leaf| leaf.as_ref().to_vec()),
-        cert_error: verifier.take_error(),
-        server_header: None,
-    })
+    if opts.fetch_server_header {
+        let limit = opts.timeout.min(SERVER_HEADER_LIMIT);
+        connected.server_header = server_header(&mut tls, &target.host, limit).await;
+    }
+    ProbeResult::Connected(connected)
 }
 
 /// Connect to the first address that answers, within one shared time budget.

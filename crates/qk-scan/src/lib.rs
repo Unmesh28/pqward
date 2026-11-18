@@ -1,6 +1,7 @@
 //! Probes TLS endpoints and reports what was actually negotiated.
 
 mod cert;
+mod http;
 mod probe;
 mod target;
 mod verifier;
