@@ -1,0 +1,340 @@
+//! The plain-text report. Written for people who are not cryptographers:
+//! two questions per target, each with what was seen and what to do.
+
+use std::fmt::Write;
+
+use qk_core::{
+    GroupClass, Impersonation, Protection, ScanReport, TargetReport, TlsVersion, UnknownReason,
+};
+
+/// Width of the label column, and of the status column that follows it.
+const LABEL_WIDTH: usize = 30;
+const STATUS_WIDTH: usize = 10;
+
+/// Render a report as plain text, without colour or terminal control codes.
+pub fn render(report: &ScanReport) -> String {
+    let mut out = String::new();
+    for target in &report.targets {
+        render_target(&mut out, target);
+        out.push('\n');
+    }
+    let count = |state| {
+        report
+            .targets
+            .iter()
+            .filter(|target| target.recorded_traffic == state)
+            .count()
+    };
+    let total = report.targets.len();
+    let noun = if total == 1 { "target" } else { "targets" };
+    let _ = writeln!(
+        out,
+        "Scanned {total} {noun}: {} protected, {} not protected, {} could not be assessed",
+        count(Protection::Protected),
+        count(Protection::NotProtected),
+        count(Protection::Unknown),
+    );
+    out
+}
+
+fn render_target(out: &mut String, target: &TargetReport) {
+    let _ = writeln!(out, "{}", target.target);
+
+    let (status, trailer) = match target.recorded_traffic {
+        Protection::Protected => {
+            let trailer = match &target.pq_group {
+                Some(group) if group.value.class == GroupClass::PostQuantumHybrid => {
+                    format!("hybrid key exchange {} (observed)", group.value.name)
+                }
+                Some(group) => {
+                    format!("post-quantum key exchange {} (observed)", group.value.name)
+                }
+                None => "post-quantum key exchange (observed)".to_string(),
+            };
+            ("YES", trailer)
+        }
+        Protection::NotProtected => {
+            let trailer = match &target.preferred_group {
+                Some(group) => format!("server only accepts {} (observed)", group.value.name),
+                None => "server refused every post-quantum key exchange (observed)".to_string(),
+            };
+            ("NO", trailer)
+        }
+        Protection::Unknown => {
+            let reason = match target.unknown_reason {
+                Some(UnknownReason::Unreachable) => "could not connect",
+                Some(UnknownReason::TlsTooOld) => "server only speaks TLS 1.1 or older",
+                Some(UnknownReason::PqHandshakeDropped) => "post-quantum handshake got no reply",
+                Some(UnknownReason::HandshakeFailed) | None => {
+                    target.detail.as_deref().unwrap_or("handshake failed")
+                }
+            };
+            ("UNKNOWN", reason.to_string())
+        }
+    };
+    status_line(out, "Recorded-traffic protection", status, &trailer);
+
+    let certificate = match &target.certificate {
+        Some(certificate) => format!(
+            "certificate is {} (observed)",
+            certificate.value.key_algorithm
+        ),
+        None => "no certificate was seen".to_string(),
+    };
+    match target.impersonation {
+        Impersonation::PostQuantum => {
+            status_line(out, "Future-impersonation safety", "YES", &certificate);
+        }
+        Impersonation::NotYet => {
+            status_line(out, "Future-impersonation safety", "NOT YET", &certificate);
+            let _ = writeln!(
+                out,
+                "{:indent$}Nothing to do: public certificate authorities do not issue post-quantum certificates yet.",
+                "",
+                indent = 2 + LABEL_WIDTH + STATUS_WIDTH
+            );
+        }
+        Impersonation::Unknown => {
+            status_line(out, "Future-impersonation safety", "UNKNOWN", &certificate);
+        }
+    }
+
+    if let Some(problem) = &target.certificate_error {
+        plain_line(out, "Certificate problem", &format!("{problem} (observed)"));
+    }
+    let tls12_only = target
+        .max_tls_version
+        .as_ref()
+        .is_some_and(|version| version.value == TlsVersion::Tls12);
+    if tls12_only {
+        plain_line(
+            out,
+            "TLS version",
+            "1.2 only: post-quantum key exchange needs TLS 1.3 (observed)",
+        );
+    }
+    if let Some(software) = &target.server_software {
+        plain_line(
+            out,
+            "Server software",
+            &format!("{} (inferred from Server header)", software.value),
+        );
+    }
+    if let Some(fix) = &target.fix {
+        plain_line(out, "Fix", fix);
+    }
+}
+
+fn status_line(out: &mut String, label: &str, status: &str, trailer: &str) {
+    let _ = writeln!(
+        out,
+        "  {label:<LABEL_WIDTH$}{status:<STATUS_WIDTH$}{trailer}"
+    );
+}
+
+fn plain_line(out: &mut String, label: &str, text: &str) {
+    let _ = writeln!(out, "  {label:<LABEL_WIDTH$}{text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use qk_core::{
+        CertInfo, Finding, Group, Impersonation, Protection, ScanReport, TargetReport, TlsVersion,
+        UnknownReason, SCHEMA_VERSION,
+    };
+
+    use super::render;
+
+    fn report_with(targets: Vec<TargetReport>) -> ScanReport {
+        ScanReport {
+            schema_version: SCHEMA_VERSION,
+            targets,
+        }
+    }
+
+    fn cert(key_algorithm: &str) -> Option<Finding<CertInfo>> {
+        Some(Finding::observed(CertInfo {
+            key_algorithm: key_algorithm.to_string(),
+            signature_algorithm: "RSA with SHA-256".to_string(),
+            not_after: "2027-01-01T00:00:00Z".to_string(),
+            post_quantum: key_algorithm.starts_with("ML-DSA"),
+        }))
+    }
+
+    fn protected() -> TargetReport {
+        TargetReport {
+            recorded_traffic: Protection::Protected,
+            unknown_reason: None,
+            pq_group: Some(Finding::observed(Group::from_iana(0x11EC))),
+            preferred_group: Some(Finding::observed(Group::from_iana(0x11EC))),
+            max_tls_version: Some(Finding::observed(TlsVersion::Tls13)),
+            impersonation: Impersonation::NotYet,
+            certificate: cert("ECDSA P-256"),
+            ..TargetReport::unknown("shop.example.com:443", UnknownReason::Unreachable, None)
+        }
+    }
+
+    fn not_protected_nginx() -> TargetReport {
+        TargetReport {
+            recorded_traffic: Protection::NotProtected,
+            unknown_reason: None,
+            preferred_group: Some(Finding::observed(Group::from_iana(0x1D))),
+            max_tls_version: Some(Finding::observed(TlsVersion::Tls13)),
+            impersonation: Impersonation::NotYet,
+            certificate: cert("RSA 2048"),
+            server_software: Some(Finding::inferred("nginx/1.24.0".to_string())),
+            fix: Some("Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.".to_string()),
+            ..TargetReport::unknown("api.example.com:8443", UnknownReason::Unreachable, None)
+        }
+    }
+
+    fn tls12_only() -> TargetReport {
+        TargetReport {
+            max_tls_version: Some(Finding::observed(TlsVersion::Tls12)),
+            preferred_group: Some(Finding::observed(Group::from_iana(0x17))),
+            certificate_error: Some("certificate has expired".to_string()),
+            ..not_protected_nginx()
+        }
+    }
+
+    fn dropped() -> TargetReport {
+        TargetReport::unknown(
+            "lb.example.com:443",
+            UnknownReason::PqHandshakeDropped,
+            None,
+        )
+    }
+
+    fn too_old() -> TargetReport {
+        TargetReport::unknown("old.example.com:443", UnknownReason::TlsTooOld, None)
+    }
+
+    fn unreachable() -> TargetReport {
+        TargetReport::unknown("gone.example.com:443", UnknownReason::Unreachable, None)
+    }
+
+    fn not_tls() -> TargetReport {
+        TargetReport::unknown(
+            "mail.example.com:25",
+            UnknownReason::HandshakeFailed,
+            Some("No TLS service answered on this port".to_string()),
+        )
+    }
+
+    #[test]
+    fn renders_unprotected_target() {
+        let out = render(&report_with(vec![not_protected_nginx()]));
+        assert_eq!(
+            out,
+            "\
+api.example.com:8443
+  Recorded-traffic protection   NO        server only accepts X25519 (observed)
+  Future-impersonation safety   NOT YET   certificate is RSA 2048 (observed)
+                                          Nothing to do: public certificate authorities do not issue post-quantum certificates yet.
+  Server software               nginx/1.24.0 (inferred from Server header)
+  Fix                           Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.
+
+Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
+"
+        );
+    }
+
+    #[test]
+    fn renders_protected_target() {
+        let out = render(&report_with(vec![protected()]));
+        assert!(out.contains(
+            "  Recorded-traffic protection   YES       hybrid key exchange X25519MLKEM768 (observed)\n"
+        ));
+        assert!(!out.contains("  Fix "));
+        assert!(!out.contains("  TLS version "));
+        assert!(out.ends_with(
+            "Scanned 1 target: 1 protected, 0 not protected, 0 could not be assessed\n"
+        ));
+    }
+
+    #[test]
+    fn pure_post_quantum_group_is_not_called_hybrid() {
+        let report = TargetReport {
+            pq_group: Some(Finding::observed(Group::from_iana(0x0202))),
+            ..protected()
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains("YES       post-quantum key exchange MLKEM1024 (observed)\n"));
+    }
+
+    #[test]
+    fn post_quantum_certificate_is_yes() {
+        let report = TargetReport {
+            impersonation: Impersonation::PostQuantum,
+            certificate: cert("ML-DSA-65"),
+            ..protected()
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains(
+            "  Future-impersonation safety   YES       certificate is ML-DSA-65 (observed)\n"
+        ));
+        assert!(!out.contains("Nothing to do"));
+    }
+
+    #[test]
+    fn tls12_and_certificate_problem_lines_appear_when_relevant() {
+        let out = render(&report_with(vec![tls12_only()]));
+        assert!(
+            out.contains("  Certificate problem           certificate has expired (observed)\n")
+        );
+        assert!(out.contains(
+            "  TLS version                   1.2 only: post-quantum key exchange needs TLS 1.3 (observed)\n"
+        ));
+        assert!(out.contains("NO        server only accepts secp256r1 (observed)\n"));
+    }
+
+    #[test]
+    fn unknown_targets_say_why() {
+        let out = render(&report_with(vec![
+            dropped(),
+            too_old(),
+            unreachable(),
+            not_tls(),
+        ]));
+        assert!(out.contains("UNKNOWN   post-quantum handshake got no reply\n"));
+        assert!(out.contains("UNKNOWN   server only speaks TLS 1.1 or older\n"));
+        assert!(out.contains("UNKNOWN   could not connect\n"));
+        assert!(out.contains("UNKNOWN   No TLS service answered on this port\n"));
+        assert!(out.ends_with(
+            "Scanned 4 targets: 0 protected, 0 not protected, 4 could not be assessed\n"
+        ));
+    }
+
+    #[test]
+    fn handshake_failure_without_detail_has_a_fallback() {
+        let report = TargetReport::unknown("x.example:443", UnknownReason::HandshakeFailed, None);
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains("UNKNOWN   handshake failed\n"));
+    }
+
+    #[test]
+    fn never_says_quantum_safe_and_never_emits_escape_codes() {
+        for report in [
+            protected(),
+            not_protected_nginx(),
+            tls12_only(),
+            dropped(),
+            too_old(),
+            unreachable(),
+            not_tls(),
+        ] {
+            let out = render(&report_with(vec![report])).to_lowercase();
+            assert!(!out.contains("quantum-safe"));
+            assert!(!out.contains("quantum safe"));
+            assert!(!out.contains('\x1b'));
+        }
+    }
+
+    #[test]
+    fn empty_report_renders_only_the_summary() {
+        assert_eq!(
+            render(&report_with(vec![])),
+            "Scanned 0 targets: 0 protected, 0 not protected, 0 could not be assessed\n"
+        );
+    }
+}

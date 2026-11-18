@@ -1,41 +1,120 @@
-//! Temporary spike entry point: `quantumkit scan <host>` prints the negotiated
-//! post-quantum group. Replaced by the real CLI once the spike gate passes.
+//! `quantumkit`: see, fix and prove post-quantum protection.
 
+mod render;
+
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use qk_scan::{probe, Offer, ProbeOptions, ProbeResult, Target};
+use clap::{Args, Parser, Subcommand};
+use qk_scan::{parse_list, scan_targets, ScanOptions, Target};
+
+/// Exit code for a command line or input QuantumKit could not use. Scan results
+/// use 0, 1 and 2, so this must not collide with them.
+const EXIT_USAGE: u8 = 64;
+
+#[derive(Parser)]
+#[command(name = "quantumkit", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check whether TLS endpoints are protected against recorded-traffic decryption.
+    ///
+    /// Exit codes: 0 every target is protected; 1 at least one is not protected;
+    /// 2 none is unprotected but at least one could not be assessed; 64 bad usage.
+    Scan(ScanArgs),
+}
+
+#[derive(Args)]
+struct ScanArgs {
+    /// Hosts to scan: a host name, host:port, or an https:// address. Port defaults to 443.
+    targets: Vec<String>,
+
+    /// File with one target per line. Lines starting with # are comments.
+    #[arg(short, long, value_name = "PATH")]
+    file: Option<PathBuf>,
+
+    /// Print the report as JSON instead of text.
+    #[arg(long)]
+    json: bool,
+
+    /// Seconds to wait for each connection and each handshake.
+    #[arg(long, value_name = "SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+    timeout: u64,
+
+    /// How many targets to scan at the same time.
+    #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..))]
+    concurrency: u64,
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [command, host] = args.as_slice() else {
-        eprintln!("usage: quantumkit scan <host>");
-        return ExitCode::from(64);
-    };
-    if command != "scan" {
-        eprintln!("usage: quantumkit scan <host>");
-        return ExitCode::from(64);
-    }
-    let target = Target {
-        host: host.clone(),
-        port: 443,
-    };
-    let opts = ProbeOptions {
-        timeout: Duration::from_secs(10),
-        fetch_server_header: false,
-    };
-    match probe(&target, Offer::PostQuantumOnly, &opts).await {
-        ProbeResult::Connected(connected) => {
-            let group = connected
-                .group
-                .map_or_else(|| "unknown".to_string(), |group| group.name);
-            println!("{}:{} {group}", target.host, target.port);
-            ExitCode::SUCCESS
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            // Help and version are printed to stdout and are not errors.
+            let _ = error.print();
+            return if error.use_stderr() {
+                ExitCode::from(EXIT_USAGE)
+            } else {
+                ExitCode::SUCCESS
+            };
         }
-        other => {
-            eprintln!("{}:{} {other:?}", target.host, target.port);
-            ExitCode::FAILURE
-        }
+    };
+    match cli.command {
+        Command::Scan(args) => scan(args).await,
     }
+}
+
+async fn scan(args: ScanArgs) -> ExitCode {
+    let targets = match collect_targets(&args) {
+        Ok(targets) => targets,
+        Err(message) => {
+            eprintln!("quantumkit: {message}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let options = ScanOptions {
+        timeout: Duration::from_secs(args.timeout),
+        concurrency: usize::try_from(args.concurrency).unwrap_or(usize::MAX),
+    };
+    let report = scan_targets(&targets, &options).await;
+
+    let text = if args.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => format!("{json}\n"),
+            Err(error) => {
+                eprintln!("quantumkit: could not write the report: {error}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    } else {
+        render::render(&report)
+    };
+    // A closed pipe (for example `| head`) must not turn a result into a crash.
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
+    ExitCode::from(report.exit_code())
+}
+
+/// Targets from the list file first, then from the command line, in the order given.
+fn collect_targets(args: &ScanArgs) -> Result<Vec<Target>, String> {
+    let mut targets = Vec::new();
+    if let Some(path) = &args.file {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        targets = parse_list(&contents)
+            .map_err(|(line, error)| format!("{}, line {line}: {error}", path.display()))?;
+    }
+    for input in &args.targets {
+        targets.push(Target::parse(input).map_err(|error| error.to_string())?);
+    }
+    if targets.is_empty() {
+        return Err("no targets given. Name at least one host, or use --file.".to_string());
+    }
+    Ok(targets)
 }

@@ -8,6 +8,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+assert_cmd = "2"
+clap = { version = "4", features = ["derive"] }
 idna = "1"
 qk-core = { path = "crates/qk-core" }
 qk-scan = { path = "crates/qk-scan" }
