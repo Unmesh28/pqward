@@ -1,0 +1,49 @@
+//! What to do about a finding. The wording is part of the product: it is read by
+//! people who are not cryptographers, and it must not promise more than was observed.
+
+use qk_core::{Protection, TargetReport, TlsVersion, UnknownReason};
+
+const NGINX: &str =
+    "Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.";
+const APACHE: &str = "Upgrade to Apache httpd built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.";
+const CADDY: &str = "Upgrade to Caddy 2.10 or later; hybrid key exchange is then on by default.";
+const GENERIC: &str = "Upgrade this server's TLS library to one with X25519MLKEM768 support (OpenSSL 3.5+, Go 1.24+, Node.js 22.20+), or put a reverse proxy such as Caddy 2.10+ in front of it.";
+const TLS13_FIRST: &str = "Enable TLS 1.3 first; post-quantum key exchange needs it. Then: ";
+const HELLO_DROPPED: &str = "A post-quantum handshake to this server gets no reply while a classical one succeeds. A firewall or load balancer in front of it is probably dropping large TLS hello messages. Update or reconfigure that device, then scan again.";
+const TOO_OLD: &str = "This server only speaks TLS 1.1 or older, which is too old to assess. Upgrade it to TLS 1.3 first.";
+
+/// The fix for a report, if there is something the operator can do.
+pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
+    match (report.recorded_traffic, report.unknown_reason) {
+        (Protection::NotProtected, _) => {
+            let software = report
+                .server_software
+                .as_ref()
+                .map(|finding| finding.value.to_ascii_lowercase())
+                .unwrap_or_default();
+            let recipe = if software.contains("nginx") {
+                NGINX
+            } else if software.contains("apache") {
+                APACHE
+            } else if software.contains("caddy") {
+                CADDY
+            } else {
+                GENERIC
+            };
+            let tls12_only = report
+                .max_tls_version
+                .as_ref()
+                .is_some_and(|finding| finding.value == TlsVersion::Tls12);
+            Some(if tls12_only {
+                format!("{TLS13_FIRST}{recipe}")
+            } else {
+                recipe.to_string()
+            })
+        }
+        (Protection::Unknown, Some(UnknownReason::PqHandshakeDropped)) => {
+            Some(HELLO_DROPPED.to_string())
+        }
+        (Protection::Unknown, Some(UnknownReason::TlsTooOld)) => Some(TOO_OLD.to_string()),
+        _ => None,
+    }
+}
