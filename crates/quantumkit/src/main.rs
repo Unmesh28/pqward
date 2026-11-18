@@ -43,12 +43,12 @@ struct ScanArgs {
     #[arg(long)]
     json: bool,
 
-    /// Seconds to wait for each connection and each handshake.
-    #[arg(long, value_name = "SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+    /// Seconds to wait for each connection and each handshake (1 to 300).
+    #[arg(long, value_name = "SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=300))]
     timeout: u64,
 
-    /// How many targets to scan at the same time.
-    #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..))]
+    /// How many targets to scan at the same time (1 to 256).
+    #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..=256))]
     concurrency: u64,
 }
 

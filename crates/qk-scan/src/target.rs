@@ -31,11 +31,16 @@ impl Target {
     /// Parse a host name, `host:port`, IP literal or pasted `https://` URL.
     pub fn parse(input: &str) -> Result<Target, TargetError> {
         let input = input.trim();
-        let invalid = || TargetError::Invalid(input.to_string());
+        // Error text is shown on a terminal: never echo control characters back.
+        let shown: String = input
+            .chars()
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect();
+        let invalid = || TargetError::Invalid(shown.clone());
 
         let lower = input.to_ascii_lowercase();
         if lower.starts_with("http://") {
-            return Err(TargetError::PlainHttp(input.to_string()));
+            return Err(TargetError::PlainHttp(shown));
         }
         let had_scheme = lower.starts_with("https://");
         let rest = if had_scheme {
@@ -47,7 +52,7 @@ impl Target {
         };
 
         if !had_scheme && is_address_range(rest) {
-            return Err(TargetError::AddressRange(input.to_string()));
+            return Err(TargetError::AddressRange(shown));
         }
         // Drop any path, query or fragment a pasted address carries.
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -102,7 +107,10 @@ fn is_address_range(text: &str) -> bool {
         }
     }
     if let Some((first, last)) = text.split_once('-') {
-        return first.parse::<Ipv4Addr>().is_ok() && last.parse::<Ipv4Addr>().is_ok();
+        // `10.0.0.1-10.0.0.9`, or the short form `10.0.0.1-9`.
+        let short_form = !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit());
+        return first.parse::<Ipv4Addr>().is_ok()
+            && (last.parse::<Ipv4Addr>().is_ok() || short_form);
     }
     false
 }
@@ -139,7 +147,9 @@ fn normalize_host(host: &str) -> Option<String> {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
     });
-    (labels_ok && ascii.len() <= 253).then_some(ascii)
+    // The name must also be one TLS can put in a handshake.
+    let usable = rustls::pki_types::ServerName::try_from(ascii.as_str()).is_ok();
+    (labels_ok && usable && ascii.len() <= 253).then_some(ascii)
 }
 
 #[cfg(test)]
@@ -208,5 +218,24 @@ mod tests {
             Target::parse("2001:db8::1").unwrap().to_string(),
             "[2001:db8::1]:443"
         );
+    }
+
+    #[test]
+    fn rejects_names_tls_cannot_use() {
+        for bad in ["-lead.example", "a.b-.example", "443"] {
+            assert_eq!(Target::parse(bad), Err(TargetError::Invalid(bad.into())));
+        }
+        assert_eq!(
+            Target::parse("1.2.3.4-9"),
+            Err(TargetError::AddressRange("1.2.3.4-9".into()))
+        );
+    }
+
+    #[test]
+    fn error_text_has_no_control_characters() {
+        let error = Target::parse("bad\x1b[31m host\x07").unwrap_err();
+        let text = error.to_string();
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert!(text.contains("bad?[31m host?"));
     }
 }

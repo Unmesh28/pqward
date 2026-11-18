@@ -87,7 +87,18 @@ pub fn assess(
         unknown(UnknownReason::HandshakeFailed)
     };
 
+    let all_silent = [pq, default, classical].into_iter().all(|result| {
+        matches!(
+            result,
+            ProbeResult::TimedOut {
+                during: Stage::Handshake
+            }
+        )
+    });
     let detail = match unknown_reason {
+        Some(UnknownReason::HandshakeFailed) if all_silent => {
+            Some("no reply to any TLS handshake".to_string())
+        }
         Some(UnknownReason::HandshakeFailed) => {
             [default, pq, classical]
                 .into_iter()
@@ -143,6 +154,10 @@ pub fn assess(
         max_tls_version: default_connected
             .as_ref()
             .map(|connected| Finding::observed(connected.tls_version)),
+        cipher: default_connected
+            .as_ref()
+            .and_then(|connected| connected.cipher_suite.clone())
+            .map(Finding::observed),
         impersonation,
         certificate: certificate.map(Finding::observed),
         certificate_error: with_certificate.and_then(|connected| connected.cert_error.clone()),
@@ -177,6 +192,7 @@ mod tests {
         Connected {
             tls_version: version,
             group: Some(Group::from_iana(group)),
+            cipher_suite: None,
             leaf_cert_der: None,
             intermediates_der: Vec::new(),
             cert_error: None,
@@ -311,7 +327,7 @@ mod tests {
         assert_eq!(r.preferred_group.unwrap().value.name, "X25519");
         assert_eq!(
             r.fix.as_deref(),
-            Some("Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default.")
+            Some("Upgrade to nginx built with OpenSSL 3.5 or later; hybrid key exchange is then on by default. (Assumes nginx, named in the Server header, terminates TLS here.)")
         );
     }
 
@@ -446,5 +462,43 @@ mod tests {
         });
         let r = assess(&t(), &probe, &probe, &rej());
         assert_eq!(r.impersonation, Impersonation::NotYet);
+    }
+
+    #[test]
+    fn software_specific_fixes_say_what_they_assume() {
+        let fix = |server: &str| {
+            assess(&t(), &rej(), &conn(X25519, Tls13, Some(server)), &rej())
+                .fix
+                .unwrap()
+        };
+        assert!(fix("Apache")
+            .ends_with("(Assumes Apache httpd, named in the Server header, terminates TLS here.)"));
+        assert!(fix("Caddy")
+            .ends_with("(Assumes Caddy, named in the Server header, terminates TLS here.)"));
+        assert!(!fix("Microsoft-IIS/10.0").contains("Assumes"));
+    }
+
+    #[test]
+    fn silence_on_every_handshake_is_named() {
+        let r = assess(
+            &t(),
+            &handshake_timeout(),
+            &handshake_timeout(),
+            &handshake_timeout(),
+        );
+        assert_eq!(r.unknown_reason, Some(UnknownReason::HandshakeFailed));
+        assert_eq!(r.detail.as_deref(), Some("no reply to any TLS handshake"));
+    }
+
+    #[test]
+    fn cipher_of_the_browser_like_probe_is_reported() {
+        let default = ProbeResult::Connected(Connected {
+            cipher_suite: Some("TLS13_AES_128_GCM_SHA256".to_string()),
+            ..connected(HYBRID, Tls13, None)
+        });
+        let r = assess(&t(), &conn(HYBRID, Tls13, None), &default, &rej());
+        let cipher = r.cipher.unwrap();
+        assert_eq!(cipher.value, "TLS13_AES_128_GCM_SHA256");
+        assert_eq!(cipher.evidence, Evidence::Observed);
     }
 }

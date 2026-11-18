@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly, so a newly published advisory is noticed without a code change.
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -21,9 +24,9 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the toolchain pinned in rust-toolchain.toml
-        run: rustup show
+        run: rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -35,9 +38,9 @@ jobs:
     name: Dependency policy and advisories
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - run: cargo install --locked cargo-deny cargo-audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install
+      - run: cargo install --locked cargo-deny@0.21.0 cargo-audit@0.23.0
       - run: cargo deny check
       - run: cargo audit
 
@@ -45,8 +48,8 @@ jobs:
     name: Interop with Caddy, nginx, Go and OpenSSL
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install
       - run: tests/interop/run.sh
 
   static-build:
@@ -61,7 +64,7 @@ jobs:
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the static binary into an empty image
         run: >
           docker buildx build --platform linux/${{ matrix.arch }}

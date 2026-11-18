@@ -12,16 +12,24 @@ const MAX_VALUE_CHARS: usize = 100;
 
 /// Send a `HEAD /` request and return the `Server` header, if one arrives in time.
 /// Any error, timeout or non-HTTP reply is `None`.
-pub(crate) async fn server_header<S>(stream: &mut S, host: &str, limit: Duration) -> Option<String>
+pub(crate) async fn server_header<S>(
+    stream: &mut S,
+    host: &str,
+    port: u16,
+    limit: Duration,
+) -> Option<String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let exchange = async {
-        let host = if host.contains(':') {
+        let mut host = if host.contains(':') {
             format!("[{host}]")
         } else {
             host.to_string()
         };
+        if port != 443 {
+            host = format!("{host}:{port}");
+        }
         let request = format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).await.ok()?;
         let mut head = Vec::new();
@@ -96,5 +104,31 @@ mod tests {
     fn parser_strips_control_characters() {
         let response = b"HTTP/1.1 200 OK\r\nServer: ng\x1b[31minx\r\n\r\n";
         assert_eq!(parse_server_header(response).as_deref(), Some("ng[31minx"));
+    }
+
+    async fn request_sent(host: &str, port: u16) -> String {
+        use tokio::io::AsyncReadExt;
+        let (mut ours, mut theirs) = tokio::io::duplex(4096);
+        let reader = tokio::spawn(async move {
+            let mut seen = vec![0u8; 4096];
+            let read = theirs.read(&mut seen).await.unwrap();
+            String::from_utf8_lossy(&seen[..read]).into_owned()
+        });
+        let limit = std::time::Duration::from_millis(100);
+        let _ = super::server_header(&mut ours, host, port, limit).await;
+        reader.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn host_header_names_a_non_default_port() {
+        assert!(request_sent("a.example", 8443)
+            .await
+            .contains("\r\nHost: a.example:8443\r\n"));
+        assert!(request_sent("a.example", 443)
+            .await
+            .contains("\r\nHost: a.example\r\n"));
+        assert!(request_sent("2001:db8::1", 8443)
+            .await
+            .contains("\r\nHost: [2001:db8::1]:8443\r\n"));
     }
 }

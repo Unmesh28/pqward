@@ -170,3 +170,20 @@ fn help_and_version_exit_0() {
         assert!(!out.stdout.is_empty());
     }
 }
+
+#[test]
+fn flag_upper_bounds_are_usage_errors() {
+    for args in [
+        &["scan", "--timeout", "301", "a.example"][..],
+        &["scan", "--timeout", "18446744073709551615", "a.example"],
+        &["scan", "--concurrency", "257", "a.example"],
+        &["scan", "--concurrency", "18446744073709551615", "a.example"],
+    ] {
+        let out = Command::cargo_bin("quantumkit")
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(64), "args: {args:?}");
+    }
+}

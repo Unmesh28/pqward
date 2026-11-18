@@ -27,14 +27,22 @@ pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
                 .as_ref()
                 .map(|finding| finding.value.to_ascii_lowercase())
                 .unwrap_or_default();
-            let recipe = if software.contains("nginx") {
-                NGINX
+            // The Server header may name an origin behind the device that terminates
+            // TLS, so a software-specific recipe states what it assumes.
+            let (recipe, assumed) = if software.contains("nginx") {
+                (NGINX, Some("nginx"))
             } else if software.contains("apache") {
-                APACHE
+                (APACHE, Some("Apache httpd"))
             } else if software.contains("caddy") {
-                CADDY
+                (CADDY, Some("Caddy"))
             } else {
-                GENERIC
+                (GENERIC, None)
+            };
+            let recipe = match assumed {
+                Some(name) => format!(
+                    "{recipe} (Assumes {name}, named in the Server header, terminates TLS here.)"
+                ),
+                None => recipe.to_string(),
             };
             let tls12_only = report
                 .max_tls_version
@@ -43,7 +51,7 @@ pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
             Some(if tls12_only {
                 format!("{TLS13_FIRST}{recipe}")
             } else {
-                recipe.to_string()
+                recipe
             })
         }
         (Protection::Unknown, Some(UnknownReason::PqHandshakeDropped)) => {

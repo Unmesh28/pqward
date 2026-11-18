@@ -32,6 +32,8 @@ pub enum Offer {
 pub struct Connected {
     pub tls_version: TlsVersion,
     pub group: Option<Group>,
+    /// Name of the negotiated cipher suite, for example `TLS13_AES_256_GCM_SHA384`.
+    pub cipher_suite: Option<String>,
     pub leaf_cert_der: Option<Vec<u8>>,
     /// The other certificates the server sent, in the order it sent them.
     pub intermediates_der: Vec<Vec<u8>>,
@@ -183,6 +185,9 @@ async fn handshake(
             group: connection
                 .negotiated_key_exchange_group()
                 .map(|group| Group::from_iana(u16::from(group.name()))),
+            cipher_suite: connection
+                .negotiated_cipher_suite()
+                .map(|suite| format!("{:?}", suite.suite())),
             leaf_cert_der: connection
                 .peer_certificates()
                 .and_then(|chain| chain.first())
@@ -203,7 +208,7 @@ async fn handshake(
     };
     if opts.fetch_server_header {
         let limit = opts.timeout.min(SERVER_HEADER_LIMIT);
-        connected.server_header = server_header(&mut tls, &target.host, limit).await;
+        connected.server_header = server_header(&mut tls, &target.host, target.port, limit).await;
     }
     ProbeResult::Connected(connected)
 }

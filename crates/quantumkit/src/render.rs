@@ -63,13 +63,22 @@ fn render_target(out: &mut String, target: &TargetReport) {
                     format!("server only accepts {} (observed)", group.value.name)
                 }
                 (_, None) => {
-                    "server refused every post-quantum key exchange (observed)".to_string()
+                    "server refused every post-quantum key exchange QuantumKit can offer (observed)"
+                        .to_string()
                 }
             };
             ("NO", trailer)
         }
         Protection::Unknown => {
             let reason = match target.unknown_reason {
+                Some(UnknownReason::Unreachable)
+                    if target
+                        .detail
+                        .as_deref()
+                        .is_some_and(|detail| detail.contains("resolve")) =>
+                {
+                    "host name could not be resolved"
+                }
                 Some(UnknownReason::Unreachable) => "could not connect",
                 Some(UnknownReason::TlsTooOld) => "server only speaks TLS 1.1 or older",
                 Some(UnknownReason::PqHandshakeDropped) => "post-quantum handshake got no reply",
@@ -126,6 +135,12 @@ fn render_target(out: &mut String, target: &TargetReport) {
 
     if let Some(problem) = &target.certificate_error {
         plain_line(out, "Certificate problem", &format!("{problem} (observed)"));
+        let _ = writeln!(
+            out,
+            "{:indent$}The server's identity is unproven, so this result describes whatever answered.",
+            "",
+            indent = 2 + LABEL_WIDTH
+        );
     }
     let tls12_only = target
         .max_tls_version
@@ -136,6 +151,17 @@ fn render_target(out: &mut String, target: &TargetReport) {
             out,
             "TLS version",
             "1.2 only: post-quantum key exchange needs TLS 1.3 (observed)",
+        );
+    }
+    let aes_128 = target
+        .cipher
+        .as_ref()
+        .is_some_and(|cipher| cipher.value.contains("AES_128"));
+    if aes_128 {
+        plain_line(
+            out,
+            "Symmetric cipher",
+            "AES-128 (observed). Informational: AES-256 gives a wider margin.",
         );
     }
     if let Some(software) = &target.server_software {
@@ -425,5 +451,55 @@ Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
             "NOT YET   key is ML-DSA-65 but the certificate chain is signed with a classical algorithm (observed)\n"
         ));
         assert!(!out.contains("Nothing to do"));
+    }
+
+    #[test]
+    fn unresolved_host_is_named() {
+        let report = TargetReport::unknown(
+            "typo.example:443",
+            UnknownReason::Unreachable,
+            Some("could not resolve host name: no such host".to_string()),
+        );
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains("UNKNOWN   host name could not be resolved\n"));
+    }
+
+    #[test]
+    fn certificate_problem_explains_the_consequence() {
+        let out = render(&report_with(vec![tls12_only()]));
+        assert!(out.contains(
+            "  Certificate problem           certificate has expired (observed)\n                                The server's identity is unproven, so this result describes whatever answered.\n"
+        ));
+    }
+
+    #[test]
+    fn refusal_wording_is_limited_to_what_was_offered() {
+        let report = TargetReport {
+            preferred_group: None,
+            ..not_protected_nginx()
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains(
+            "NO        server refused every post-quantum key exchange QuantumKit can offer (observed)\n"
+        ));
+    }
+
+    #[test]
+    fn aes_128_is_mentioned_as_information_only() {
+        let aes128 = TargetReport {
+            cipher: Some(Finding::observed("TLS13_AES_128_GCM_SHA256".to_string())),
+            ..protected()
+        };
+        let out = render(&report_with(vec![aes128]));
+        assert!(out.contains(
+            "  Symmetric cipher              AES-128 (observed). Informational: AES-256 gives a wider margin.\n"
+        ));
+        assert!(out.ends_with("1 protected, 0 not protected, 0 could not be assessed\n"));
+
+        let aes256 = TargetReport {
+            cipher: Some(Finding::observed("TLS13_AES_256_GCM_SHA384".to_string())),
+            ..protected()
+        };
+        assert!(!render(&report_with(vec![aes256])).contains("Symmetric cipher"));
     }
 }

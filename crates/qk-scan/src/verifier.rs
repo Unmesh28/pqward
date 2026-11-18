@@ -2,9 +2,10 @@
 //!
 //! A scan has to finish against a server whose certificate is invalid, so that the
 //! invalid certificate can be reported as a finding. This verifier therefore lets the
-//! handshake proceed whatever the certificate says. It must never be used to carry
-//! application data: it is `pub(crate)`, and this file is the only place in the
-//! workspace allowed to call `.dangerous()`.
+//! handshake proceed whatever the certificate says. The only thing ever sent over
+//! such a connection is one `HEAD /` request, to read the `Server` header; nothing
+//! of the user's travels on it. The verifier is `pub(crate)`, and in the scan
+//! crates this file is the only place allowed to call `.dangerous()`.
 
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +19,7 @@ use rustls::{
     SupportedProtocolVersion,
 };
 
-use crate::cert::expiry_timestamp;
+use crate::cert::{expiry_timestamp, is_self_issued};
 use crate::probe::Offer;
 
 /// Post-quantum groups offered, most widely deployed first.
@@ -98,8 +99,8 @@ impl ServerCertVerifier for RecordingVerifier {
     }
 }
 
-/// A validation failure as one plain sentence. Expiry wins over an untrusted issuer,
-/// so an expired self-signed certificate is reported as expired.
+/// A validation failure as one plain sentence. Expiry wins over everything else,
+/// and "self-signed" wins over the vaguer issuer and encoding complaints.
 fn describe(error: &rustls::Error, end_entity: &CertificateDer<'_>, now: UnixTime) -> String {
     let expired_by_date = || {
         let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
@@ -114,11 +115,14 @@ fn describe(error: &rustls::Error, end_entity: &CertificateDer<'_>, now: UnixTim
                 "certificate is not valid yet"
             }
             _ if expired_by_date() => "certificate has expired",
+            CertificateError::Revoked => "certificate has been revoked",
+            _ if is_self_issued(end_entity.as_ref()) => {
+                "certificate is self-signed, so nothing vouches for this server"
+            }
             CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
                 "certificate does not match the host name"
             }
             CertificateError::UnknownIssuer => "certificate is not issued by a trusted authority",
-            CertificateError::Revoked => "certificate has been revoked",
             _ => "certificate could not be validated",
         },
         _ => "certificate could not be validated",
@@ -165,4 +169,49 @@ pub(crate) fn client_config(
         .with_no_client_auth();
     config.resumption = rustls::client::Resumption::disabled();
     Ok((Arc::new(config), verifier))
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::pki_types::{CertificateDer, UnixTime};
+    use rustls::CertificateError;
+
+    use super::describe;
+
+    const OPENSSL_SELF_SIGNED: &[u8] = include_bytes!("../tests/fixtures/openssl-self-signed.der");
+    const ISSUED_BY_A_CA: &[u8] = include_bytes!("../tests/fixtures/mldsa65-signed-by-ecdsa.der");
+
+    fn text(reason: CertificateError, der: &'static [u8]) -> String {
+        let error = rustls::Error::InvalidCertificate(reason);
+        describe(&error, &CertificateDer::from(der), UnixTime::now())
+    }
+
+    #[test]
+    fn a_self_signed_certificate_is_called_self_signed() {
+        for reason in [
+            CertificateError::UnknownIssuer,
+            CertificateError::BadEncoding,
+        ] {
+            assert_eq!(
+                text(reason, OPENSSL_SELF_SIGNED),
+                "certificate is self-signed, so nothing vouches for this server"
+            );
+        }
+    }
+
+    #[test]
+    fn an_untrusted_issuer_is_not_called_self_signed() {
+        assert_eq!(
+            text(CertificateError::UnknownIssuer, ISSUED_BY_A_CA),
+            "certificate is not issued by a trusted authority"
+        );
+    }
+
+    #[test]
+    fn expiry_wins_over_self_signed() {
+        assert_eq!(
+            text(CertificateError::Expired, OPENSSL_SELF_SIGNED),
+            "certificate has expired"
+        );
+    }
 }

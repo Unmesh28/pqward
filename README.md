@@ -9,7 +9,7 @@ This release contains one command, `quantumkit scan`. A reverse proxy for system
 You need a Rust toolchain, a C compiler and CMake.
 
 ```sh
-cargo install --path crates/quantumkit
+cargo install --locked --path crates/quantumkit
 ```
 
 ## Scan a server
@@ -70,6 +70,7 @@ For each target QuantumKit looks up the host name once and makes up to three TLS
 - It looks at TLS endpoints only. It does not inspect source code, databases, stored files or SSH.
 - It assesses the server that answers. If that is a CDN or load balancer, the connection behind it is not seen.
 - A host name with several addresses is assessed at one of them. The JSON report names it.
+- It offers the post-quantum key exchanges its TLS library supports: X25519MLKEM768, SecP256r1MLKEM768, ML-KEM-768 and ML-KEM-1024. A server that supports only SecP384r1MLKEM1024 is reported as refusing what QuantumKit can offer.
 
 A YES on the first question means the key exchange with that server is protected for current clients. It does not mean the whole system is.
 

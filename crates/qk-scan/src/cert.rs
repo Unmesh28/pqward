@@ -77,6 +77,12 @@ pub(crate) fn chain_is_post_quantum(leaf: &[u8], intermediates: &[Vec<u8>]) -> b
         })
 }
 
+/// True when the certificate names itself as its own issuer.
+pub(crate) fn is_self_issued(der: &[u8]) -> bool {
+    X509Certificate::from_der(der)
+        .is_ok_and(|(_, cert)| cert.subject().as_raw() == cert.issuer().as_raw())
+}
+
 /// Seconds since the Unix epoch at which the certificate expires.
 pub(crate) fn expiry_timestamp(der: &[u8]) -> Option<i64> {
     let (_, cert) = X509Certificate::from_der(der).ok()?;

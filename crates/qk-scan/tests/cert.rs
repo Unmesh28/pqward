@@ -9,7 +9,7 @@ async fn self_signed_cert_connects_and_records_the_error() {
     let c = connected(Spec::default(), Offer::Default).await;
     assert_eq!(
         c.cert_error.as_deref(),
-        Some("certificate is not issued by a trusted authority")
+        Some("certificate is self-signed, so nothing vouches for this server")
     );
 }
 

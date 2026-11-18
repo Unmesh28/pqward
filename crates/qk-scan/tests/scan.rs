@@ -61,7 +61,7 @@ async fn protected_target_carries_certificate_and_software_findings() {
     );
     assert_eq!(
         report.certificate_error.as_deref(),
-        Some("certificate is not issued by a trusted authority")
+        Some("certificate is self-signed, so nothing vouches for this server")
     );
     assert_eq!(report.server_software.unwrap().value, "nginx");
     assert_eq!(report.classical_accepted, Some(true));

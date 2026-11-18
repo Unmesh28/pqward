@@ -98,6 +98,8 @@ pub struct TargetReport {
     pub preferred_group: Option<Finding<Group>>,
     pub classical_accepted: Option<bool>,
     pub max_tls_version: Option<Finding<TlsVersion>>,
+    /// Cipher suite the server chose from a browser-like offer.
+    pub cipher: Option<Finding<String>>,
     pub impersonation: Impersonation,
     pub certificate: Option<Finding<CertInfo>>,
     pub certificate_error: Option<String>,
@@ -122,6 +124,7 @@ impl TargetReport {
             preferred_group: None,
             classical_accepted: None,
             max_tls_version: None,
+            cipher: None,
             impersonation: Impersonation::Unknown,
             certificate: None,
             certificate_error: None,
