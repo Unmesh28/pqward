@@ -1,11 +1,14 @@
 //! One TLS handshake against one target, with a chosen set of key-exchange groups.
 
+use std::io::ErrorKind;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use qk_core::{Group, TlsVersion};
 use rustls::pki_types::ServerName;
-use rustls::ProtocolVersion;
+use rustls::{AlertDescription, InvalidMessage, PeerIncompatible, ProtocolVersion};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::target::Target;
@@ -54,6 +57,9 @@ pub struct ProbeOptions {
     pub fetch_server_header: bool,
 }
 
+/// Shown when the peer answers with something other than TLS.
+const NOT_TLS: &str = "No TLS service answered on this port";
+
 /// Perform one handshake and report what happened.
 pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeResult {
     let rejected = |detail: String| ProbeResult::Rejected { detail };
@@ -66,18 +72,36 @@ pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeR
         Ok(name) => name,
         Err(error) => return rejected(error.to_string()),
     };
-    let address = (target.host.as_str(), target.port);
-    let stream = match tokio::time::timeout(opts.timeout, TcpStream::connect(address)).await {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => return rejected(error.to_string()),
-        Err(_) => return rejected("timed out".to_string()),
+
+    let lookup = tokio::net::lookup_host((target.host.as_str(), target.port));
+    let addresses: Vec<SocketAddr> = match tokio::time::timeout(opts.timeout, lookup).await {
+        Ok(Ok(addresses)) => addresses.collect(),
+        Ok(Err(error)) => {
+            return ProbeResult::Unreachable {
+                detail: format!("could not resolve host name: {error}"),
+            }
+        }
+        Err(_) => {
+            return ProbeResult::TimedOut {
+                during: Stage::Connect,
+            }
+        }
     };
+    let stream = match connect_first(&addresses, opts.timeout).await {
+        Ok(stream) => stream,
+        Err(result) => return result,
+    };
+
     let connector = TlsConnector::from(config);
     let tls = match tokio::time::timeout(opts.timeout, connector.connect(server_name, stream)).await
     {
         Ok(Ok(tls)) => tls,
-        Ok(Err(error)) => return rejected(error.to_string()),
-        Err(_) => return rejected("timed out".to_string()),
+        Ok(Err(error)) => return classify_handshake_error(&error, offer),
+        Err(_) => {
+            return ProbeResult::TimedOut {
+                during: Stage::Handshake,
+            }
+        }
     };
 
     let (_, connection) = tls.get_ref();
@@ -98,4 +122,93 @@ pub async fn probe(target: &Target, offer: Offer, opts: &ProbeOptions) -> ProbeR
         cert_error: None,
         server_header: None,
     })
+}
+
+/// Connect to the first address that answers, within one shared time budget.
+///
+/// Each address gets an equal share of the time left, so one silent address
+/// (a blackholed IPv6 route, say) cannot use up the budget of the others.
+pub(crate) async fn connect_first(
+    addresses: &[SocketAddr],
+    timeout: Duration,
+) -> Result<TcpStream, ProbeResult> {
+    let deadline = Instant::now() + timeout;
+    let mut refusal = None;
+    for (index, address) in addresses.iter().enumerate() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let left = u32::try_from(addresses.len() - index).unwrap_or(u32::MAX);
+        match tokio::time::timeout(remaining / left, TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => refusal = Some(error.to_string()),
+            Err(_) => {}
+        }
+    }
+    Err(match refusal {
+        Some(detail) => ProbeResult::Unreachable { detail },
+        None if addresses.is_empty() => ProbeResult::Unreachable {
+            detail: "host name did not resolve to any address".to_string(),
+        },
+        None => ProbeResult::TimedOut {
+            during: Stage::Connect,
+        },
+    })
+}
+
+/// Turn a failed handshake into a result a report can explain.
+fn classify_handshake_error(error: &std::io::Error, offer: Offer) -> ProbeResult {
+    let rejected = |detail: String| ProbeResult::Rejected { detail };
+    let Some(tls_error) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    else {
+        return match error.kind() {
+            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => {
+                rejected("server closed the connection during the handshake".to_string())
+            }
+            _ => rejected(error.to_string()),
+        };
+    };
+    let version_refused = matches!(
+        tls_error,
+        rustls::Error::AlertReceived(AlertDescription::ProtocolVersion)
+            | rustls::Error::PeerIncompatible(PeerIncompatible::ServerDoesNotSupportTls12Or13)
+    );
+    match tls_error {
+        // A post-quantum-only probe speaks TLS 1.3 only, so a version refusal
+        // there says nothing about how old the server is.
+        _ if version_refused && offer != Offer::PostQuantumOnly => ProbeResult::TlsTooOld,
+        rustls::Error::InvalidMessage(InvalidMessage::InvalidContentType) => {
+            rejected(NOT_TLS.to_string())
+        }
+        rustls::Error::AlertReceived(alert) => {
+            rejected(format!("server refused the handshake ({alert:?})"))
+        }
+        other => rejected(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use qk_testpeer::{spawn, Spec};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn falls_back_to_the_next_address() {
+        let peer = spawn(Spec::default()).await;
+        let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let stream = connect_first(&[dead, peer.addr], Duration::from_millis(800)).await;
+        assert!(stream.is_ok());
+    }
+
+    #[tokio::test]
+    async fn no_addresses_is_unreachable() {
+        let result = connect_first(&[], Duration::from_millis(800)).await;
+        assert!(matches!(result, Err(ProbeResult::Unreachable { .. })));
+    }
 }
