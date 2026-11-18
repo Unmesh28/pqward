@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "qk-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "qk-proxy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "qk-scan"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "idna",
  "qk-core",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "qk-seal"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "hpke-rs",

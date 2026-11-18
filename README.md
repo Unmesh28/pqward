@@ -8,6 +8,8 @@ It has three parts:
 - `quantumkit proxy` sits in front of an application that cannot be upgraded and gives its clients post-quantum key exchange. In outbound mode it does the same for connections the application makes to other services.
 - `quantumkit doctor` checks a proxy setup and proves, with real connections, that it works.
 
+Around those: `quantumkit pki` makes post-quantum certificates for connections between your own systems, `quantumkit cbom merge` combines the scan's inventory with one made from your source code, and a Helm chart runs the proxy in Kubernetes.
+
 It also includes a small library, in preview, for encrypting and signing your own data with post-quantum algorithms: see [Encrypt and sign your own data](#encrypt-and-sign-your-own-data-preview).
 
 ## Install from source
@@ -67,6 +69,14 @@ quantumkit scan --cbom --file hosts.txt > inventory.cdx.json
 ```
 
 It lists each endpoint, the key exchanges, cipher and certificate algorithms seen there, and the post-quantum security category of each algorithm. The exit code is the same as without `--cbom`.
+
+A scan sees what your servers negotiate. It does not see what your code calls. A source-code scanner such as [CBOMkit](https://github.com/cbomkit/cbomkit) does, and writes the same format, so the two can be put in one file:
+
+```sh
+quantumkit cbom merge inventory.cdx.json source-code.cdx.json --out everything.cdx.json
+```
+
+See [docs/combining-inventories.md](docs/combining-inventories.md) for what the merge does and does not do.
 
 ## The two questions
 
@@ -146,6 +156,42 @@ Under `prefer`, a client that offers a post-quantum key exchange always gets one
 
 A `quantumkit scan` of your proxy counts as one classical connection, because it tests whether classical clients are still accepted. `doctor` does not make that connection, so it never changes the numbers it reports.
 
+### Certificates on both sides
+
+Key exchange protects what is said. A certificate proves who is speaking, and today's certificates use signatures a quantum computer could forge. Public websites cannot change that yet, because browsers do not accept post-quantum certificates. Connections between your own systems can: you decide what they trust.
+
+`quantumkit pki` makes a small private certificate authority whose certificates use ML-DSA-65, a final post-quantum signature standard:
+
+```sh
+quantumkit pki init  --dir pki
+quantumkit pki issue --dir pki --name orders.internal --out orders          # for a server
+quantumkit pki issue --dir pki --name billing --client --out billing        # for a client
+```
+
+`pki/ca.pem` is what everything that should trust these certificates needs. `pki/ca.key` must stay secret: whoever has it can issue certificates your systems will trust. Certificates last 90 days unless `--days` says otherwise.
+
+An inbound proxy given `--client-ca` serves only clients that present a certificate from that authority. An outbound proxy presents one with `--upstream-client-cert`. Together, an application reaches another through two QuantumKit instances that each prove who they are, over post-quantum key exchange:
+
+```sh
+# next to the orders service
+quantumkit proxy --policy require --to http://127.0.0.1:3000 \
+    --cert orders.pem --key orders.key --client-ca pki/ca.pem
+
+# next to the billing application, which now calls http://127.0.0.1:8080
+quantumkit proxy --outbound --policy require --to https://orders.internal:8443 \
+    --upstream-ca pki/ca.pem --upstream-client-cert billing.pem --upstream-client-key billing.key
+```
+
+The inbound proxy logs each client's certificate subject (`"client_cert":"CN=billing"`) and counts the ones it turns away (`quantumkit_handshake_failures_total{reason="client_cert"}`). `doctor` confirms the rule by observation: its own connection, which has no certificate, must be refused. A scan of such a listener answers YES to both questions.
+
+What is not there:
+
+- No revocation. A certificate works until it expires. Issue short-lived ones, and if the authority's key is exposed, make a new authority.
+- No automatic renewal. Issue a new certificate before the old one expires and reload the proxy (`SIGHUP`).
+- No optional mode. With `--client-ca`, a client without a certificate completes no request.
+- The proxy checks that a client has a certificate from the authority. It does not pass the client's name on to your application, and it does not decide which clients may call which paths.
+- Only TLS 1.3 clients that know ML-DSA can connect to a listener with one of these certificates: QuantumKit, OpenSSL 3.5 or later, and other current libraries. Browsers cannot, and older clients are counted as `reason="no_shared_signature"`. This is for your own systems, not for a public website.
+
 ### What the proxy does and does not protect
 
 - It protects the connection between clients and the proxy.
@@ -205,10 +251,15 @@ policy = "prefer"
 cert = "fullchain.pem"
 key = "privkey.pem"
 
-# Only for an https:// upstream. Give one or the other, not both.
+# Serve only clients with a certificate from this authority.
+# client_ca = "pki/ca.pem"
+
+# Only for an https:// upstream. Give `ca` or `pin`, not both.
 # [upstream_tls]
 # ca = "private-ca.pem"
 # pin = "sha256:..."        # `quantumkit doctor` prints the value
+# client_cert = "me.pem"    # presented to an upstream that asks for one
+# client_key = "me.key"
 
 # [limits]
 # idle_timeout_secs = 60
@@ -216,7 +267,7 @@ key = "privkey.pem"
 
 - Logs are one JSON object per line on standard output. Each connection records the key exchange that was negotiated.
 - Health and metrics are served on `127.0.0.1:9090` (`/healthz`, and `/metrics` in Prometheus format). `--admin-listen` moves it; it has no authentication, so keep it off public networks.
-- `SIGHUP` reloads the certificate and policy. The new configuration is checked first; if anything is wrong the proxy keeps running with what it had.
+- `SIGHUP` reloads the certificate, the policy and the client authority. The new configuration is checked first; if anything is wrong the proxy keeps running with what it had.
 - `SIGTERM` stops accepting connections and lets requests in progress finish.
 - `quantumkit healthcheck` exits 0 when a running proxy is healthy, meaning it is accepting client connections. The container image uses it as its health check.
 
@@ -232,6 +283,25 @@ docker run -p 8443:8443 -v "$PWD/certs:/certs:ro" quantumkit \
 | `proxy` | 0 after a clean stop, 64 if the configuration cannot be used |
 | `doctor` | 0 if no check failed, 1 if one did |
 | `healthcheck` | 0 healthy, 1 not |
+| `pki init`, `pki issue`, `cbom merge` | 0 done, 64 if the command or a file cannot be used; nothing is written in that case |
+
+### Kubernetes
+
+The chart in [deploy/helm/quantumkit](deploy/helm/quantumkit) runs the proxy in front of a Service. QuantumKit does not publish a container image, so build `deploy/docker/Dockerfile` and push it to your own registry first.
+
+```sh
+kubectl create secret tls app-tls --cert fullchain.pem --key privkey.pem
+helm install quantumkit deploy/helm/quantumkit \
+    --set image.repository=registry.example/quantumkit \
+    --set upstream=http://my-app.default.svc.cluster.local:8080 \
+    --set tls.secretName=app-tls
+```
+
+It runs two replicas as a non-root user with a read-only file system, uses `quantumkit healthcheck` for its probes, and keeps health and metrics on loopback unless `metrics.expose` is set. `clientCa.secretName` turns on client certificates. `values.yaml` describes every setting.
+
+In outbound mode (`--set mode=outbound`) the proxy has to run in the same pod as the application that uses it, which a chart cannot arrange for someone else's workload. The chart then installs only the configuration and prints the container to add to your pod.
+
+`kubectl create secret tls` prints "failed to parse private key" for an ML-DSA key from `quantumkit pki`. It creates the Secret all the same, and the proxy reads it.
 
 ## Encrypt and sign your own data (preview)
 
@@ -293,9 +363,9 @@ The byte formats are documented in [docs/sdk-format.md](docs/sdk-format.md).
 
 - It cannot protect traffic that someone has already recorded.
 - It cannot see or change cryptography inside third-party services you use.
-- It cannot give you a post-quantum certificate for a public website. That depends on browsers and certificate authorities.
+- It cannot give you a post-quantum certificate for a public website. That depends on browsers and certificate authorities. `quantumkit pki` makes them for connections between your own systems only.
 - It cannot fix devices with built-in RSA or elliptic-curve keys.
-- `scan` looks at TLS and SSH endpoints. It does not inspect source code, databases or stored files.
+- `scan` looks at TLS and SSH endpoints. It does not inspect source code, databases or stored files. `cbom merge` can combine its inventory with one from a tool that reads source code; it does not make that inventory itself.
 - The proxy forwards HTTP and WebSockets. It does not carry other protocols; a request to switch to anything else is forwarded as an ordinary request.
 - It assesses the server that answers. If that is a CDN or load balancer, the connection behind it is not seen.
 - A host name with several addresses is assessed at one of them. The JSON report names it.

@@ -54,6 +54,17 @@ jobs:
       - run: rustup toolchain install
       - run: tests/interop/run.sh
 
+  helm:
+    name: Helm chart renders a configuration quantumkit accepts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install
+      - run: cargo build --locked -p quantumkit
+      # Helm is on the runner. tests/helm/cluster.sh, which installs the chart
+      # into a throwaway cluster, is run by hand: it needs a privileged container.
+      - run: tests/helm/run.sh
+
   sdk:
     name: SDK across Rust, Node.js, Python and the command line
     runs-on: ubuntu-latest

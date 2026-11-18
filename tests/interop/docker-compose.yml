@@ -109,3 +109,47 @@ services:
     entrypoint: ["sleep", "infinity"]
     network_mode: "service:proxy-outbound"
     depends_on: [proxy-outbound]
+
+  # Certificates on both sides, all from `quantumkit pki` (run.sh makes them):
+  # an inbound proxy that serves only clients holding one, and an outbound proxy
+  # that presents one to it.
+  proxy-mtls:
+    build: *quantumkit
+    command:
+      - proxy
+      - --policy=require
+      - --listen=0.0.0.0:8443
+      - --admin-listen=0.0.0.0:9090
+      - --cert=/pki/server.pem
+      - --key=/pki/server.key
+      - --client-ca=/pki/ca.pem
+      - --to=https://go:443
+      - --upstream-pin=${UPSTREAM_PIN:?start the peers with tests/interop/run.sh}
+    volumes:
+      - ./certs/pki:/pki:ro
+    ports: ["127.0.0.1:9453:8443"]
+    depends_on: [go]
+
+  proxy-mtls-outbound:
+    build: *quantumkit
+    command:
+      - proxy
+      - --outbound
+      - --policy=require
+      - --listen=127.0.0.1:8080
+      - --admin-listen=127.0.0.1:9090
+      - --to=https://proxy-mtls:8443
+      - --upstream-ca=/pki/ca.pem
+      - --upstream-client-cert=/pki/sidecar.pem
+      - --upstream-client-key=/pki/sidecar.key
+    volumes:
+      - ./certs/pki:/pki:ro
+    depends_on:
+      proxy-mtls:
+        condition: service_healthy
+
+  mtls-app:
+    build: ./openssl-peer
+    entrypoint: ["sleep", "infinity"]
+    network_mode: "service:proxy-mtls-outbound"
+    depends_on: [proxy-mtls-outbound]

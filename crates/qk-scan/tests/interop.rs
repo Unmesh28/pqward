@@ -116,6 +116,21 @@ async fn quantumkit_proxy_with_require_accepts_nothing_classical() {
     assert_eq!(report.classical_accepted, Some(false));
 }
 
+#[tokio::test]
+#[ignore = "needs tests/interop peers"]
+async fn quantumkit_proxy_with_certificates_from_pki_is_protected_on_both_questions() {
+    // This listener turns away clients without a certificate. The scan has none,
+    // and still sees what it needs: the handshake shows the key exchange and
+    // the server's certificate before the server judges the client.
+    let report = scan(9453).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected, "{report:?}");
+    assert_eq!(report.impersonation, qk_core::Impersonation::PostQuantum);
+    let certificate = report.certificate.unwrap().value;
+    assert_eq!(certificate.key_algorithm, "ML-DSA-65");
+    assert_eq!(certificate.signature_algorithm, "ML-DSA-65");
+    assert_eq!(report.classical_accepted, Some(false));
+}
+
 async fn scan_ssh(port: u16) -> TargetReport {
     let target = Target::parse(&format!("ssh://127.0.0.1:{port}")).unwrap();
     let options = ScanOptions {
