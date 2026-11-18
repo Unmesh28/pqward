@@ -6,6 +6,7 @@ mod flags;
 mod logging;
 mod proxy_cmd;
 mod render;
+mod sdk_cmd;
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -48,6 +49,28 @@ enum Command {
     ///
     /// Takes the same flags as `proxy`. Exit 0 when nothing failed, 1 otherwise.
     Doctor(ProxyFlags),
+
+    /// Make a key pair for `seal`/`open` or for `sign`/`verify`.
+    ///
+    /// Never overwrites a file. The private key is readable by you only.
+    Keygen(sdk_cmd::KeygenArgs),
+
+    /// Encrypt data so that only the holder of a private key can read it (preview).
+    ///
+    /// This is a preview. It uses HPKE (RFC 9180) with the hybrid post-quantum
+    /// key encapsulation from draft-ietf-hpke-pq, which is not yet a final
+    /// standard. Data sealed now stays readable by later releases, but the format
+    /// version may change. Do not rely on it as your only copy of anything.
+    Seal(sdk_cmd::SealArgs),
+
+    /// Decrypt data made by `seal`. Exit 1 if the key, context or data is wrong.
+    Open(sdk_cmd::OpenArgs),
+
+    /// Sign data with ML-DSA-65, a final post-quantum signature standard.
+    Sign(sdk_cmd::SignArgs),
+
+    /// Check a signature made by `sign`. Exit 0 if valid, 1 if not.
+    Verify(sdk_cmd::VerifyArgs),
 
     /// Ask a running proxy's admin port whether it is healthy. Exit 0 if so, 1 if not.
     Healthcheck {
@@ -103,6 +126,11 @@ async fn main() -> ExitCode {
         Command::Proxy(flags) => proxy_cmd::proxy(flags).await,
         Command::Doctor(flags) => doctor::doctor(flags).await,
         Command::Healthcheck { admin } => proxy_cmd::healthcheck(admin),
+        Command::Keygen(args) => sdk_cmd::keygen(args),
+        Command::Seal(args) => sdk_cmd::seal(args),
+        Command::Open(args) => sdk_cmd::open(args),
+        Command::Sign(args) => sdk_cmd::sign(args),
+        Command::Verify(args) => sdk_cmd::verify(args),
     }
 }
 

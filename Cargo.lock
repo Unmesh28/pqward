@@ -1734,6 +1734,7 @@ dependencies = [
  "qk-core",
  "qk-proxy",
  "qk-scan",
+ "qk-seal",
  "qk-testpeer",
  "rcgen",
  "serde_json",

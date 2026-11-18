@@ -11,6 +11,7 @@ clap.workspace = true
 qk-core.workspace = true
 qk-proxy.workspace = true
 qk-scan.workspace = true
+qk-seal.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
