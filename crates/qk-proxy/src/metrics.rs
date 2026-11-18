@@ -69,7 +69,7 @@ impl Metrics {
         // Saturating: a stray extra close must not wrap the gauge around.
         let _ = self
             .active
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
                 Some(active.saturating_sub(1))
             });
     }
