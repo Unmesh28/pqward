@@ -9,6 +9,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 qk-core = { path = "crates/qk-core" }
+qk-scan = { path = "crates/qk-scan" }
 qk-testpeer = { path = "crates/qk-testpeer" }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
