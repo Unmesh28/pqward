@@ -7,6 +7,12 @@ all-features = true
 # Known vulnerabilities are always an error. Unmaintained and yanked crates are too.
 unmaintained = "all"
 yanked = "deny"
+ignore = [
+    # Unmaintained, not vulnerable. A build-time macro helper used by the
+    # verification annotations in libcrux (hax-lib-macros). None of its code is
+    # in the binary. Revisit when libcrux drops it.
+    { id = "RUSTSEC-2026-0173", reason = "build-time only, via libcrux's hax-lib-macros" },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -32,6 +38,9 @@ allow = [
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
     "Zlib",
+    # hpke-rs. File-level copyleft: changes to its own files must be shared, which
+    # does not extend to code that merely uses it.
+    "MPL-2.0",
 ]
 confidence-threshold = 0.9
 
