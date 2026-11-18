@@ -34,6 +34,16 @@ helm install quantumkit deploy/helm/quantumkit \
 
 The pod runs as user 65532 with a read-only root file system and no capabilities, and does not mount a service account token. Its probes run `quantumkit healthcheck`.
 
+## Renewing certificates
+
+The proxy reads its certificates when it starts, and changing a Secret does not restart the pods. After you renew a certificate or replace the client authority in a Secret:
+
+```sh
+kubectl rollout restart deployment/<release>-quantumkit
+```
+
+Certificates from `quantumkit pki` last 90 days by default. A pod that is still running with an expired one is refused by its clients or by its upstream. `quantumkit doctor`, run in the pod, says how long the upstream client certificate and the listener's certificate have left.
+
 Two things you will see:
 
 - At start the proxy logs one warning that its private key file is readable by a group. Kubernetes mounts Secrets that way for a container that does not run as root; only the pod's own group can read it.

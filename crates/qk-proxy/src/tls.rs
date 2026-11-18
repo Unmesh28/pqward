@@ -89,6 +89,12 @@ fn client_verifier(path: &Path) -> Result<Arc<dyn ClientCertVerifier>, TlsError>
     })
 }
 
+/// When a client's certificate stops being valid, in seconds since the Unix epoch.
+pub(crate) fn client_expiry(der: &[u8]) -> Option<i64> {
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    Some(cert.validity().not_after.timestamp())
+}
+
 /// The subject of a client's certificate, made safe for a log line: printable
 /// ASCII only, and not longer than the limit. The certificate has already been
 /// verified, but its text was chosen by whoever asked for it.
@@ -133,6 +139,7 @@ fn build(
     let builder = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .map_err(|error| invalid(format!("TLS setup failed: {error}")))?;
+    let asks_for_client_certificates = clients.is_some();
     let builder = match clients {
         Some(verifier) => builder.with_client_cert_verifier(verifier),
         None => builder.with_no_client_auth(),
@@ -143,6 +150,14 @@ fn build(
         ))
     })?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    if asks_for_client_certificates {
+        // A resumed session skips the certificate check: the client's certificate
+        // is taken from the earlier session as it was then. A certificate that
+        // has since expired, or an authority that has since been replaced, would
+        // go on being accepted. So every connection is a full handshake.
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        config.send_tls13_tickets = 0;
+    }
     Ok(Arc::new(config))
 }
 
@@ -150,6 +165,8 @@ fn build(
 /// Kept together so a reload can never pair one policy with another's settings.
 pub struct ListenerTls {
     pub policy: Policy,
+    /// True when every client must present a certificate.
+    pub(crate) asks_for_client_certificates: bool,
     /// Used when the client offers no post-quantum group this build supports.
     /// Under `require` this is the post-quantum-only configuration too.
     fallback: Arc<ServerConfig>,
@@ -173,6 +190,7 @@ impl ListenerTls {
         };
         Ok(ListenerTls {
             policy,
+            asks_for_client_certificates: client_ca.is_some(),
             fallback,
             post_quantum,
         })

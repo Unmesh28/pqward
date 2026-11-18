@@ -172,7 +172,10 @@ fn a_sidecar_without_a_certificate_gets_502() {
         "--to",
         &to,
     ]);
-    assert_eq!(sidecar.started["upstream_leg"], "TLS, not yet observed");
+    assert_eq!(
+        sidecar.started["upstream_leg"],
+        "TLS, the upstream refused this proxy as a client"
+    );
     let response = get(&sidecar.listen);
     assert!(response.starts_with("HTTP/1.1 502"), "{response}");
     assert!(response.contains("client certificate"), "{response}");
@@ -280,4 +283,100 @@ fn an_upstream_client_certificate_needs_its_key() {
         "https://orders.internal",
     ]);
     assert_eq!(output.status.code(), Some(64));
+}
+
+/// `doctor --outbound` against an inbound proxy that asks for client certificates.
+fn doctor_outbound(dir: &Path, front: &Proxy, identity: Option<(&str, &str)>) -> String {
+    let to = format!("https://{}", front.listen);
+    let ca = file(dir, "ca.pem");
+    let mut args = vec![
+        "doctor",
+        "--outbound",
+        "--listen",
+        "127.0.0.1:1",
+        "--admin-listen",
+        "127.0.0.1:1",
+        "--upstream-ca",
+        &ca,
+        "--to",
+        &to,
+    ];
+    let (cert, key);
+    if let Some((cert_name, key_name)) = identity {
+        cert = file(dir, cert_name);
+        key = file(dir, key_name);
+        args.extend_from_slice(&[
+            "--upstream-client-cert",
+            &cert,
+            "--upstream-client-key",
+            &key,
+        ]);
+    }
+    text(&quantumkit(&args))
+}
+
+#[test]
+fn doctor_says_when_the_upstream_wants_a_client_certificate_and_there_is_none() {
+    let dir = certificates();
+    let front = inbound(&dir);
+    let out = doctor_outbound(&dir, &front, None);
+    assert!(
+        out.contains("asks for a client certificate, and none is configured"),
+        "{out}"
+    );
+    assert!(out.contains("--upstream-client-cert"), "{out}");
+    // The upstream is trusted. Advice to pin its key would be wrong, and would not help.
+    assert!(!out.contains("--upstream-pin"), "{out}");
+    assert!(!out.contains("is not trusted"), "{out}");
+}
+
+#[test]
+fn doctor_says_when_the_upstream_did_not_accept_the_certificate_presented() {
+    let dir = certificates();
+    let front = inbound(&dir);
+    // A certificate from the right authority, but issued for server use.
+    let out = doctor_outbound(&dir, &front, Some(("server.pem", "server.key")));
+    assert!(
+        out.contains("did not accept the client certificate this proxy presented"),
+        "{out}"
+    );
+    assert!(!out.contains("--upstream-pin"), "{out}");
+}
+
+#[test]
+fn doctor_reports_how_long_the_upstream_client_certificate_has_left() {
+    let dir = certificates();
+    let front = inbound(&dir);
+    let out = doctor_outbound(&dir, &front, Some(("sidecar.pem", "sidecar.key")));
+    assert!(out.contains("OK    upstream"), "{out}");
+    assert!(out.contains("X25519MLKEM768"), "{out}");
+    // 90 days from the moment it was issued: 89 whole days and a bit, or exactly 90.
+    assert!(
+        out.contains(
+            "OK    the client certificate presented to the upstream is valid for 89 more days"
+        ) || out.contains("is valid for 90 more days"),
+        "{out}"
+    );
+
+    let dir_text = dir.to_string_lossy().into_owned();
+    let soon = quantumkit(&[
+        "pki",
+        "issue",
+        "--dir",
+        &dir_text,
+        "--name",
+        "orders-sidecar",
+        "--client",
+        "--days",
+        "5",
+        "--out",
+        &file(&dir, "soon"),
+    ]);
+    assert_eq!(soon.status.code(), Some(0));
+    let out = doctor_outbound(&dir, &front, Some(("soon.pem", "soon.key")));
+    assert!(
+        out.contains("WARN  the client certificate presented to the upstream expires in 4 days")
+            || out.contains("upstream expires in 5 days"),
+        "{out}"
+    );
 }

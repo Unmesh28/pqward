@@ -154,7 +154,7 @@ Start with `prefer`. It keeps serving every client that speaks TLS 1.2 or newer,
 
 Under `prefer`, a client that offers a post-quantum key exchange always gets one, even if it lists a classical one first.
 
-A `quantumkit scan` of your proxy counts as one classical connection, because it tests whether classical clients are still accepted. `doctor` does not make that connection, so it never changes the numbers it reports.
+A `quantumkit scan` of your proxy counts as one classical connection, because it tests whether classical clients are still accepted. `doctor` does not make that connection, so it never adds to the classical count it reports. When the listener asks for client certificates, each `doctor` run adds two refused handshakes to the failure count: its own, made to confirm that a client without a certificate is turned away.
 
 ### Certificates on both sides
 
@@ -186,11 +186,13 @@ The inbound proxy logs each client's certificate subject (`"client_cert":"CN=bil
 
 What is not there:
 
-- No revocation. A certificate works until it expires. Issue short-lived ones, and if the authority's key is exposed, make a new authority.
-- No automatic renewal. Issue a new certificate before the old one expires and reload the proxy (`SIGHUP`).
+- No revocation. A certificate works until it expires, and not after: the proxy does not resume earlier sessions for these clients, and it closes a connection when the certificate that opened it expires. Issue short-lived ones. If the authority's key is exposed, make a new authority, give the proxies its `ca.pem`, and reload them: connections that were open are closed at the reload.
+- No automatic renewal. Before a certificate expires, issue a new one into the same files and reload the proxy (`SIGHUP`). That applies to the listener's certificate and to the one the proxy presents to its upstream. `doctor` says how many days the latter has left, and warns in the last 14.
+- When client certificates are in use, a reload closes the connections that were open, once the requests on them have finished. Clients reconnect.
+- An outbound proxy presents its certificate for whatever is sent to its local port. Any program that can reach that port on the machine, or in the pod, speaks with that certificate's name.
 - No optional mode. With `--client-ca`, a client without a certificate completes no request.
 - The proxy checks that a client has a certificate from the authority. It does not pass the client's name on to your application, and it does not decide which clients may call which paths.
-- Only TLS 1.3 clients that know ML-DSA can connect to a listener with one of these certificates: QuantumKit, OpenSSL 3.5 or later, and other current libraries. Browsers cannot, and older clients are counted as `reason="no_shared_signature"`. This is for your own systems, not for a public website.
+- Only TLS 1.3 clients that know ML-DSA can connect to a listener with one of these certificates: QuantumKit, OpenSSL 3.5 or later, and other current libraries. Browsers cannot. A client that speaks TLS 1.3 but does not know ML-DSA is counted as `reason="no_shared_signature"`; one that only speaks TLS 1.2 is counted under `other`. This is for your own systems, not for a public website.
 
 ### What the proxy does and does not protect
 
@@ -267,7 +269,7 @@ key = "privkey.pem"
 
 - Logs are one JSON object per line on standard output. Each connection records the key exchange that was negotiated.
 - Health and metrics are served on `127.0.0.1:9090` (`/healthz`, and `/metrics` in Prometheus format). `--admin-listen` moves it; it has no authentication, so keep it off public networks.
-- `SIGHUP` reloads the certificate, the policy and the client authority. The new configuration is checked first; if anything is wrong the proxy keeps running with what it had.
+- `SIGHUP` re-reads the files: the certificate, the policy, the client authority, and the trust and client certificate used towards the upstream. Everything is checked first; if anything is wrong the proxy keeps running with what it had. In outbound mode the policy cannot change without a restart.
 - `SIGTERM` stops accepting connections and lets requests in progress finish.
 - `quantumkit healthcheck` exits 0 when a running proxy is healthy, meaning it is accepting client connections. The container image uses it as its health check.
 
@@ -302,6 +304,8 @@ It runs two replicas as a non-root user with a read-only file system, uses `quan
 In outbound mode (`--set mode=outbound`) the proxy has to run in the same pod as the application that uses it, which a chart cannot arrange for someone else's workload. The chart then installs only the configuration and prints the container to add to your pod.
 
 `kubectl create secret tls` prints "failed to parse private key" for an ML-DSA key from `quantumkit pki`. It creates the Secret all the same, and the proxy reads it.
+
+Changing a Secret does not restart the pods, and the proxy reads its certificates when it starts. After renewing a certificate or replacing the client authority, run `kubectl rollout restart deployment/<release>-quantumkit`. With 90-day certificates, put that in the same step as the renewal.
 
 ## Encrypt and sign your own data (preview)
 

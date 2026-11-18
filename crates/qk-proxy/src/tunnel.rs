@@ -4,12 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hyper::upgrade::OnUpgrade;
-use hyper_util::rt::TokioIo;
-use tokio::sync::watch;
-
+use crate::lifetime::ConnectionEnd;
 use crate::metrics::Metrics;
 use crate::progress::{Progress, Watched};
+use hyper::upgrade::OnUpgrade;
+use hyper_util::rt::TokioIo;
 
 /// Longest wait for both sides to finish switching protocols.
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,13 +23,14 @@ impl Drop for OpenTunnel {
 }
 
 /// Carry bytes both ways until either side closes, nothing has moved for `idle`,
-/// or the proxy is stopping. `hold` is whatever must stay alive while the tunnel
+/// or the client's connection must end (the proxy is stopping, or what
+/// authenticated the client no longer holds). `hold` is whatever must stay alive while the tunnel
 /// does: its connection slot and its in-flight permit.
 pub(crate) async fn run<H: Send>(
     client: OnUpgrade,
     upstream: OnUpgrade,
     idle: Duration,
-    mut stop: watch::Receiver<bool>,
+    mut end: ConnectionEnd,
     metrics: Arc<Metrics>,
     hold: H,
 ) {
@@ -61,7 +61,7 @@ pub(crate) async fn run<H: Send>(
     loop {
         tokio::select! {
             _ = &mut copy => return,
-            _ = stop.wait_for(|stop| *stop) => return,
+            () = end.ended() => return,
             _ = timer.tick() => {
                 if progress.quiet_for() >= idle {
                     return;

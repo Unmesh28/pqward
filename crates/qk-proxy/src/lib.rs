@@ -11,6 +11,7 @@ mod connector;
 mod forward;
 #[doc(hidden)]
 pub mod fuzzing;
+mod lifetime;
 mod metrics;
 mod pin;
 mod progress;
@@ -32,11 +33,14 @@ pub use tls::{
     TlsError,
 };
 
-/// Make one real TLS handshake to an `https` upstream, with the trust the
-/// configuration gives it, and describe what was negotiated. `None` for a
-/// plaintext upstream or when the handshake does not succeed.
-pub async fn observe_upstream(config: &ProxyConfig) -> Option<String> {
-    upstream::observe_leg(config)
+pub use upstream::UpstreamProblem;
+
+/// Make one real TLS handshake to an `https` upstream, with the trust and the
+/// client certificate the configuration gives it, and describe what was
+/// negotiated.
+pub async fn observe_upstream(config: &ProxyConfig) -> Result<String, UpstreamProblem> {
+    let tls = upstream::tls_for(config).map_err(|_| UpstreamProblem::Failed)?;
+    upstream::observe_leg(config, tls)
         .await
         .map(|observed| observed.text)
 }

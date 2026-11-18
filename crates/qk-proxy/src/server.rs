@@ -25,6 +25,7 @@ use crate::admin::serve_admin;
 use crate::body::Holding;
 use crate::config::{Mode, Policy, ProxyConfig};
 use crate::forward::Forwarder;
+use crate::lifetime::{expiry_instant, ConnectionEnd};
 use crate::metrics::{Metrics, CLIENT_CERT_REFUSED};
 use crate::progress::{Progress, Watched};
 use crate::tls::{ListenerTls, TlsError};
@@ -60,6 +61,12 @@ pub enum StartError {
 struct Shared {
     /// `None` in outbound mode, where the listener is plain HTTP.
     tls: Option<RwLock<Arc<ListenerTls>>>,
+    /// Counts reloads that changed what clients must present. A connection made
+    /// before such a reload ends: see `lifetime`.
+    client_terms: watch::Sender<u64>,
+    /// The TLS settings towards the upstream, as read at start or at the last
+    /// reload. Requests and the proxy's own checks of the upstream share them.
+    upstream_tls: RwLock<Arc<rustls::ClientConfig>>,
     upstream_leg: Arc<RwLock<String>>,
     forwarder: Forwarder,
     metrics: Arc<Metrics>,
@@ -91,8 +98,13 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     };
     let metrics = Arc::new(Metrics::default());
     let upstream_leg = Arc::new(RwLock::new(upstream::initial_leg(&config)));
-    let client = upstream::client(&config, metrics.clone(), upstream_leg.clone())
-        .map_err(StartError::Upstream)?;
+    let upstream_tls = upstream::tls_for(&config).map_err(StartError::Upstream)?;
+    let client = upstream::client(
+        &config,
+        &upstream_tls,
+        metrics.clone(),
+        upstream_leg.clone(),
+    );
 
     let bind = |what: &'static str, addr: SocketAddr| async move {
         TcpListener::bind(addr)
@@ -118,16 +130,18 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         tls: tls.map(|tls| RwLock::new(Arc::new(tls))),
-        upstream_leg,
+        client_terms: watch::channel(0).0,
+        upstream_tls: RwLock::new(upstream_tls),
+        upstream_leg: upstream_leg.clone(),
         forwarder: Forwarder {
-            client,
+            client: RwLock::new(client),
+            leg: upstream_leg,
             upstream: config.upstream.clone(),
             mode: config.mode,
             upstream_must_be_post_quantum: upstream::upstream_must_be_post_quantum(&config),
             limits: config.limits.clone(),
             metrics: metrics.clone(),
             in_flight: Arc::new(Semaphore::new(config.limits.max_in_flight)),
-            stop: stopped.clone(),
         },
         metrics: metrics.clone(),
         config,
@@ -163,8 +177,9 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
 ///
 /// This is a real connection to the upstream, so it is counted and logged like one.
 async fn observe_upstream(shared: &Shared) {
-    let leg = match upstream::observe_leg(&shared.config).await {
-        Some(observed) => {
+    let tls = read(&shared.upstream_tls).clone();
+    let leg = match upstream::observe_leg(&shared.config, tls).await {
+        Ok(observed) => {
             shared
                 .metrics
                 .upstream_handshake(observed.group.as_ref(), observed.version);
@@ -179,7 +194,8 @@ async fn observe_upstream(shared: &Shared) {
             );
             observed.text
         }
-        None => upstream::initial_leg(&shared.config),
+        Err(upstream::UpstreamProblem::RefusedAsClient) => upstream::REFUSED_AS_CLIENT.to_string(),
+        Err(_) => upstream::initial_leg(&shared.config),
     };
     *write(&shared.upstream_leg) = leg;
 }
@@ -219,12 +235,18 @@ impl Running {
         }
     }
 
-    /// Apply a new certificate, policy and client authority without dropping
-    /// connections. Connections already open keep the terms they were made on.
+    /// Re-read the configuration's files and apply them: the listener's
+    /// certificate, the policy, the client authority, and the trust and client
+    /// certificate used towards the upstream.
     ///
-    /// The new configuration is checked in full first. If anything about it is
-    /// wrong, nothing changes and the proxy keeps serving with what it has.
-    /// Addresses, the upstream and limits cannot change while running.
+    /// Everything is checked and built first. If anything about it is wrong,
+    /// nothing changes and the proxy keeps serving with what it has. Addresses,
+    /// the upstream, the file names under `upstream_tls` and limits cannot change
+    /// while running; in outbound mode neither can the policy.
+    ///
+    /// Requests already being forwarded finish. When the listener asks for client
+    /// certificates, before or after the reload, connections that were open are
+    /// then closed: they were accepted on terms that may no longer hold.
     pub fn reload(&self, config: &ProxyConfig) -> Result<(), StartError> {
         let current = &self.shared.config;
         let fixed_parts_differ = config.mode != current.mode
@@ -239,14 +261,40 @@ impl Running {
                     .to_string(),
             ));
         }
-        let Some(listener_tls) = &self.shared.tls else {
-            return Err(StartError::Reload(
-                "outbound mode has no certificate to reload; a policy change needs a restart"
-                    .to_string(),
-            ));
+        let listener = match &self.shared.tls {
+            Some(_) => Some(ListenerTls::new(
+                config.policy,
+                &config.cert,
+                config.client_ca.as_deref(),
+            )?),
+            None if config.policy != current.policy => {
+                return Err(StartError::Reload(
+                    "in outbound mode a policy change needs a restart".to_string(),
+                ));
+            }
+            None => None,
         };
-        let tls = ListenerTls::new(config.policy, &config.cert, config.client_ca.as_deref())?;
-        *write(listener_tls) = Arc::new(tls);
+        let upstream_tls = upstream::tls_for(config).map_err(StartError::Upstream)?;
+        let client = upstream::client(
+            config,
+            &upstream_tls,
+            self.shared.metrics.clone(),
+            self.shared.upstream_leg.clone(),
+        );
+
+        // Nothing above changed anything. From here on nothing can fail.
+        *write(&self.shared.upstream_tls) = upstream_tls;
+        *write(&self.shared.forwarder.client) = client;
+        if let (Some(lock), Some(listener)) = (&self.shared.tls, listener) {
+            let asked = read(lock).asks_for_client_certificates;
+            let asks = listener.asks_for_client_certificates;
+            *write(lock) = Arc::new(listener);
+            if asked || asks {
+                self.shared
+                    .client_terms
+                    .send_modify(|terms| *terms = terms.wrapping_add(1));
+            }
+        }
         tracing::info!(
             event = "reloaded",
             policy = %config.policy,
@@ -434,9 +482,17 @@ async fn serve(
     stop: watch::Receiver<bool>,
     slot: Arc<Slot>,
 ) {
+    // Read before the listener's settings are: a reload that lands in between
+    // then ends this connection, which errs on the safe side.
+    let mut end = ConnectionEnd {
+        stop,
+        terms: shared.client_terms.subscribe(),
+        terms_at_start: *shared.client_terms.borrow(),
+        expires: None,
+    };
     let Some(listener_tls) = &shared.tls else {
         // Outbound mode: the application speaks plain HTTP on loopback.
-        return serve_http(stream, client, shared.clone(), builder, stop, slot).await;
+        return serve_http(stream, client, shared.clone(), builder, end, slot).await;
     };
     // One snapshot of policy and settings for the whole handshake, so a reload in
     // the middle cannot pair one policy with another's configuration.
@@ -467,10 +523,12 @@ async fn serve(
     shared.metrics.handshake(group.as_ref(), version);
     // Present only when the listener asks for client certificates; by this
     // point the certificate has been verified against the authority.
-    let client_cert = session
-        .peer_certificates()
-        .and_then(|chain| chain.first())
-        .and_then(|leaf| crate::tls::client_subject(leaf));
+    let leaf = session.peer_certificates().and_then(|chain| chain.first());
+    let client_cert = leaf.and_then(|leaf| crate::tls::client_subject(leaf));
+    // The connection is as good as the certificate that opened it, and no longer.
+    end.expires = leaf
+        .and_then(|leaf| crate::tls::client_expiry(leaf))
+        .and_then(expiry_instant);
     tracing::info!(
         event = "connection",
         client = %client,
@@ -482,7 +540,7 @@ async fn serve(
         upstream = %*read(&shared.upstream_leg),
         "client connected"
     );
-    serve_http(tls, client, shared.clone(), builder, stop, slot).await;
+    serve_http(tls, client, shared.clone(), builder, end, slot).await;
 }
 
 /// Serve HTTP on an established stream, with the idle and no-progress limits.
@@ -491,7 +549,7 @@ async fn serve_http<S>(
     client: SocketAddr,
     shared: Arc<Shared>,
     builder: auto::Builder<TokioExecutor>,
-    mut stop: watch::Receiver<bool>,
+    mut end: ConnectionEnd,
     slot: Arc<Slot>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -499,12 +557,14 @@ async fn serve_http<S>(
     let limits = shared.config.limits.clone();
     let activity = Arc::new(Activity::new());
     let for_requests = activity.clone();
+    let for_tunnels = end.clone();
     let service = service_fn(move |request| {
         let running = RunningRequest::new(for_requests.clone());
         let shared = shared.clone();
         let slot = slot.clone();
+        let end = for_tunnels.clone();
         async move {
-            let response = shared.forwarder.forward(request, client, slot).await;
+            let response = shared.forwarder.forward(request, client, slot, end).await;
             // The request is in progress until its response has been sent in
             // full, not merely until the response headers are ready. Otherwise
             // a long download would look like an idle connection.
@@ -530,7 +590,8 @@ async fn serve_http<S>(
     loop {
         tokio::select! {
             _ = &mut connection => return,
-            () = stopped(&mut stop), if !closing => {
+            // Requests in progress finish; then the connection closes.
+            () = end.ended(), if !closing => {
                 closing = true;
                 connection.as_mut().graceful_shutdown();
             }

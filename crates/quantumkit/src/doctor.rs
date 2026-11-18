@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use qk_core::{Protection, ScanReport, UnknownReason, SCHEMA_VERSION};
 use qk_proxy::{
     certificate_expiry, check_client_ca, key_file_warnings, observe_upstream, parse_snapshot,
-    server_config, spki_pin, CertSource, Mode, Policy, ProxyConfig, Scheme,
+    server_config, spki_pin, CertSource, Mode, Policy, ProxyConfig, Scheme, UpstreamProblem,
 };
 use qk_scan::{probe, scan_target, Offer, ProbeOptions, ProbeResult, ScanOptions, Target};
 
@@ -279,7 +279,27 @@ async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
         return;
     }
 
-    if let Some(leg) = observe_upstream(config).await {
+    check_upstream_identity(config, report);
+    let observed = observe_upstream(config).await;
+    if observed == Err(UpstreamProblem::RefusedAsClient) {
+        // The upstream is reachable and trusted: the handshake finished. It then
+        // turned this proxy away. That is about the proxy's certificate, not the
+        // upstream's, so nothing below about trusting the upstream applies.
+        report.add(
+            Level::Fail,
+            match &config.upstream_tls.client_cert {
+                None => format!(
+                    "upstream {url} asks for a client certificate, and none is configured. Give the proxy one with --upstream-client-cert and --upstream-client-key"
+                ),
+                Some(cert) => format!(
+                    "upstream {url} did not accept the client certificate this proxy presented ({}). It must come from the authority the upstream trusts for clients, be issued for client use, and not have expired",
+                    cert.display()
+                ),
+            },
+        );
+        return;
+    }
+    if let Ok(leg) = observed {
         report.add(Level::Ok, format!("upstream {url} is reachable: {leg}"));
         // In outbound mode this leg is the one the policy is about.
         if config.mode == Mode::Outbound && !leg.contains("MLKEM") {
@@ -345,6 +365,47 @@ async fn check_upstream(config: &ProxyConfig, report: &mut Report) {
         }
     };
     report.add(Level::Fail, text);
+}
+
+/// How long the certificate the proxy presents to its upstream has left. An
+/// expired one fails every request, so this is said before it happens.
+fn check_upstream_identity(config: &ProxyConfig, report: &mut Report) {
+    let Some(path) = &config.upstream_tls.client_cert else {
+        return;
+    };
+    let expiry = std::fs::read(path).ok().and_then(|bytes| {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(&bytes)
+            .next()?
+            .ok()?;
+        let (_, cert) = x509_parser::parse_x509_certificate(&pem.contents).ok()?;
+        Some(cert.validity().not_after.timestamp())
+    });
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok());
+    let (Some(expiry), Some(now)) = (expiry, now) else {
+        // The proxy itself reports a file it cannot read; nothing to add here.
+        return;
+    };
+    let what = "the client certificate presented to the upstream";
+    let days = expiry.saturating_sub(now).div_euclid(SECONDS_PER_DAY);
+    if expiry < now {
+        report.add(
+            Level::Fail,
+            format!(
+                "{what} expired {} days ago; the upstream will refuse it",
+                -days
+            ),
+        );
+    } else if days < EXPIRY_WARNING_DAYS {
+        report.add(
+            Level::Warn,
+            format!("{what} expires in {days} days. Issue a new one into the same files and reload the proxy (SIGHUP)"),
+        );
+    } else {
+        report.add(Level::Ok, format!("{what} is valid for {days} more days"));
+    }
 }
 
 /// Scan the proxy's own listener, if something answers there.

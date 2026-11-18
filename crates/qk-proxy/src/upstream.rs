@@ -137,13 +137,43 @@ fn with_identity(
     })
 }
 
+/// The TLS settings the proxy uses towards its upstream, read from the files the
+/// configuration names. Built once at start and again at each reload, so that
+/// requests and the proxy's own checks of the upstream always use the same ones.
+pub(crate) fn tls_for(config: &ProxyConfig) -> Result<Arc<ClientConfig>, String> {
+    tls_client_config(&config.upstream_tls, upstream_must_be_post_quantum(config)).map(Arc::new)
+}
+
+/// What the leg is called after the upstream turned the proxy away as a client.
+pub(crate) const REFUSED_AS_CLIENT: &str = "TLS, the upstream refused this proxy as a client";
+
+/// True when the upstream ended the connection with an alert about the
+/// certificate this proxy presented as a client, or about its not presenting one.
+pub(crate) fn refused_as_client(error: &rustls::Error) -> bool {
+    use rustls::AlertDescription as Alert;
+    matches!(
+        error,
+        rustls::Error::AlertReceived(
+            Alert::CertificateRequired
+                | Alert::BadCertificate
+                | Alert::UnsupportedCertificate
+                | Alert::CertificateRevoked
+                | Alert::CertificateExpired
+                | Alert::CertificateUnknown
+                | Alert::UnknownCA
+                | Alert::AccessDenied
+        )
+    )
+}
+
 /// The HTTP client used for every forwarded request.
 pub(crate) fn client(
     config: &ProxyConfig,
+    tls: &ClientConfig,
     metrics: Arc<Metrics>,
     leg: Arc<RwLock<String>>,
-) -> Result<UpstreamClient, String> {
-    let tls = tls_client_config(&config.upstream_tls, upstream_must_be_post_quantum(config))?;
+) -> UpstreamClient {
+    let tls = tls.clone();
     let mut http = HttpConnector::new();
     http.enforce_http(false);
     http.set_nodelay(true);
@@ -160,9 +190,9 @@ pub(crate) fn client(
         trust: trust_word(config),
         leg,
     };
-    Ok(Client::builder(TokioExecutor::new())
+    Client::builder(TokioExecutor::new())
         .pool_idle_timeout(POOL_IDLE)
-        .build(connector))
+        .build(connector)
 }
 
 /// Longest a single observation of the upstream leg may take.
@@ -198,16 +228,30 @@ pub(crate) fn trust_word(config: &ProxyConfig) -> &'static str {
     }
 }
 
-/// Make one real TLS handshake to the upstream and report what was negotiated.
-/// Returns `None` for a plaintext upstream, or when the handshake does not succeed.
-pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<Observation> {
+/// Why the upstream leg could not be observed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamProblem {
+    /// The upstream is plain HTTP: there is no TLS to observe.
+    Plaintext,
+    /// The TLS handshake was completed, and the upstream then ended the
+    /// connection because of the certificate the proxy presented as a client, or
+    /// because it presented none.
+    RefusedAsClient,
+    /// Anything else: unreachable, not trusted, no shared key exchange.
+    Failed,
+}
+
+/// Make one real TLS handshake to the upstream, with the given settings, and
+/// report what was negotiated.
+pub(crate) async fn observe_leg(
+    config: &ProxyConfig,
+    tls: Arc<ClientConfig>,
+) -> Result<Observation, UpstreamProblem> {
+    use UpstreamProblem::{Failed, Plaintext, RefusedAsClient};
     if config.upstream.scheme != Scheme::Https {
-        return None;
+        return Err(Plaintext);
     }
-    let tls = Arc::new(
-        tls_client_config(&config.upstream_tls, upstream_must_be_post_quantum(config)).ok()?,
-    );
-    let name = ServerName::try_from(config.upstream.host.clone()).ok()?;
+    let name = ServerName::try_from(config.upstream.host.clone()).map_err(|_| Failed)?;
     let limit = config.limits.upstream_timeout.min(OBSERVE_LIMIT);
     let address = (config.upstream.host.as_str(), config.upstream.port);
     let handshake = async {
@@ -215,7 +259,11 @@ pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<Observation> {
         TlsConnector::from(tls).connect(name, stream).await.ok()
     };
     let started = tokio::time::Instant::now();
-    let mut stream = tokio::time::timeout(limit, handshake).await.ok()??;
+    let mut stream = tokio::time::timeout(limit, handshake)
+        .await
+        .ok()
+        .flatten()
+        .ok_or(Failed)?;
     // In TLS 1.3 the handshake is finished on this side before the upstream has
     // looked at the certificate the proxy presented, or noticed it presented none.
     // An upstream that refuses says so at once, so wait about as long as the
@@ -223,18 +271,27 @@ pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<Observation> {
     // be refused would be a false statement.
     let wait = (started.elapsed() * 2).clamp(*VERDICT_WAIT.start(), *VERDICT_WAIT.end());
     let mut first = [0u8; 1];
-    if let Ok(Err(_) | Ok(0)) = tokio::time::timeout(wait, stream.read(&mut first)).await {
-        return None;
+    match tokio::time::timeout(wait, stream.read(&mut first)).await {
+        Ok(Err(error)) => {
+            let refused = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+                .is_some_and(refused_as_client);
+            return Err(if refused { RefusedAsClient } else { Failed });
+        }
+        Ok(Ok(0)) => return Err(Failed),
+        // Data, or silence: the upstream is waiting for a request.
+        Ok(Ok(_)) | Err(_) => {}
     }
     let (_, session) = stream.get_ref();
-    let version = match session.protocol_version()? {
+    let version = match session.protocol_version().ok_or(Failed)? {
         ProtocolVersion::TLSv1_3 => TlsVersion::Tls13,
         _ => TlsVersion::Tls12,
     };
     let group = session
         .negotiated_key_exchange_group()
         .map(|group| Group::from_iana(u16::from(group.name())));
-    Some(Observation {
+    Ok(Observation {
         text: describe(version, group.as_ref(), trust_word(config)),
         group,
         version,

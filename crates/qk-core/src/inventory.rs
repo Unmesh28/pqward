@@ -149,13 +149,22 @@ fn check_parts(parts: &[Value], section: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The four lists a merged inventory is built from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Component = 0,
+    Service = 1,
+    ToolComponent = 2,
+    ToolService = 3,
+}
+
 /// Where a reference was first used.
 #[derive(Clone, Copy)]
 enum Place {
-    Component(usize),
-    Service(usize),
-    /// Inside another component, which is compared as a whole.
-    Nested,
+    /// The reference of an entry in one of the four lists.
+    Entry(Kind, usize),
+    /// Somewhere inside an entry, which is compared as a whole.
+    Inside,
 }
 
 struct Seen {
@@ -172,13 +181,67 @@ struct Dependency {
 
 struct Merger<'a> {
     sources: &'a [InventorySource],
-    components: Vec<Value>,
-    services: Vec<Value>,
+    /// Components, services, tool components and tool services, by [`Kind`].
+    lists: [Vec<Value>; 4],
     references: HashMap<String, Seen>,
     /// Entries without a reference, by their text, so an exact repeat is dropped.
     unreferenced: HashSet<String>,
     dependency_order: Vec<String>,
     dependencies: HashMap<String, Dependency>,
+}
+
+/// The text of a value with the fields of every object in one fixed order, so
+/// that two entries that say the same thing have the same text.
+fn canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(fields) => {
+            let mut names: Vec<&String> = fields.keys().collect();
+            names.sort_unstable();
+            out.push('{');
+            for name in names {
+                out.push_str(&Value::String(name.clone()).to_string());
+                out.push(':');
+                if let Some(field) = fields.get(name) {
+                    canonical(field, out);
+                }
+                out.push(',');
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for item in items {
+                canonical(item, out);
+                out.push(',');
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
+/// Every `bom-ref` defined anywhere inside a value: its own, and those of
+/// nested components and services, of evidence, and of anything else the format
+/// lets carry one. Fields that point at a reference have other names
+/// (`ref`, `dependsOn`, `algorithmRef`), so they are not picked up. Depth is
+/// bounded by the JSON parser.
+fn references_in<'v>(value: &'v Value, found: &mut Vec<&'v str>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                match field {
+                    Value::String(reference) if name == "bom-ref" => found.push(reference),
+                    other => references_in(other, found),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                references_in(item, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl Merger<'_> {
@@ -191,41 +254,36 @@ impl Merger<'_> {
         )
     }
 
-    /// Every `bom-ref` in a part and in the components nested in it.
-    fn references_in<'v>(part: &'v Value, found: &mut Vec<&'v str>) {
-        if let Some(reference) = part.get("bom-ref").and_then(Value::as_str) {
-            found.push(reference);
-        }
-        for nested in part
-            .get("components")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            Self::references_in(nested, found);
-        }
-    }
-
-    /// Add a component or service from `source`, unless it is already there.
-    fn add(&mut self, part: &Value, source: usize, service: bool) -> Result<(), String> {
+    /// Add an entry from `source` to one of the lists, unless it is already there.
+    fn add(&mut self, part: &Value, source: usize, kind: Kind) -> Result<(), String> {
         let own = part.get("bom-ref").and_then(Value::as_str);
         if let Some(seen) = own.and_then(|reference| self.references.get(reference)) {
             let same = match seen.place {
-                Place::Component(index) => !service && self.components.get(index) == Some(part),
-                Place::Service(index) => service && self.services.get(index) == Some(part),
-                Place::Nested => false,
+                Place::Entry(seen_kind, index) => {
+                    seen_kind == kind && self.lists[kind as usize].get(index) == Some(part)
+                }
+                Place::Inside => false,
             };
             if same {
                 return Ok(());
             }
             return Err(self.conflict(own.unwrap_or_default(), seen.source, source));
         }
-        if own.is_none() && !self.unreferenced.insert(format!("{service}{part}")) {
-            return Ok(());
+        if own.is_none() {
+            let mut text = String::from(match kind {
+                Kind::Component => "c",
+                Kind::Service => "s",
+                Kind::ToolComponent => "t",
+                Kind::ToolService => "u",
+            });
+            canonical(part, &mut text);
+            if !self.unreferenced.insert(text) {
+                return Ok(());
+            }
         }
 
         let mut inside = Vec::new();
-        Self::references_in(part, &mut inside);
+        references_in(part, &mut inside);
         let mut within = HashSet::new();
         for reference in &inside {
             if let Some(seen) = self.references.get(*reference) {
@@ -235,18 +293,18 @@ impl Merger<'_> {
                 return Err(self.conflict(reference, source, source));
             }
         }
-        let list = if service {
-            &mut self.services
-        } else {
-            &mut self.components
-        };
+        let list = &mut self.lists[kind as usize];
         let index = list.len();
         list.push(part.clone());
+        // An entry's own reference is the first one found in it only if it is a
+        // direct field; compare by identity of the text, not by position.
+        let mut own_placed = false;
         for reference in inside {
-            let place = match (Some(reference) == own, service) {
-                (true, false) => Place::Component(index),
-                (true, true) => Place::Service(index),
-                (false, _) => Place::Nested,
+            let place = if !own_placed && Some(reference) == own {
+                own_placed = true;
+                Place::Entry(kind, index)
+            } else {
+                Place::Inside
             };
             self.references
                 .insert(reference.to_string(), Seen { source, place });
@@ -392,19 +450,19 @@ pub fn merge_inventories(
 ) -> Result<MergedInventory, String> {
     let mut merger = Merger {
         sources,
-        components: Vec::new(),
-        services: Vec::new(),
+        lists: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
         references: HashMap::new(),
         unreferenced: HashSet::new(),
         dependency_order: Vec::new(),
         dependencies: HashMap::new(),
     };
-    let mut tool_components = vec![json!({
+    // This tool is listed first. It has no reference, so it cannot conflict.
+    let this_tool = json!({
         "type": "application",
         "name": "quantumkit",
         "version": tool_version,
-    })];
-    let mut tool_services: Vec<Value> = Vec::new();
+    });
+    merger.add(&this_tool, usize::MAX, Kind::ToolComponent)?;
     let mut merged_from = Vec::new();
     let mut links: Vec<Value> = Vec::new();
     let mut notes = Vec::new();
@@ -416,16 +474,16 @@ pub fn merge_inventories(
         // What the inventory is about becomes one more entry: a merged
         // inventory is about several things, not one.
         if let Some(subject) = metadata.and_then(|metadata| metadata.get("component")) {
-            merger.add(subject, index, false)?;
+            merger.add(subject, index, Kind::Component)?;
         }
-        for (section, service) in [("components", false), ("services", true)] {
+        for (section, kind) in [("components", Kind::Component), ("services", Kind::Service)] {
             for part in document
                 .get(section)
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                merger.add(part, index, service)?;
+                merger.add(part, index, kind)?;
             }
         }
         for entry in document
@@ -437,16 +495,15 @@ pub fn merge_inventories(
             merger.depend(entry);
         }
 
+        // Tools go through the same check as everything else: named once
+        // however many inventories name them, and a reference of theirs is as
+        // much a reference as any other.
         let (components, services) = tools_of(metadata);
-        for tool in components {
-            if !tool_components.contains(&tool) {
-                tool_components.push(tool);
-            }
+        for tool in &components {
+            merger.add(tool, index, Kind::ToolComponent)?;
         }
-        for tool in services {
-            if !tool_services.contains(&tool) {
-                tool_services.push(tool);
-            }
+        for tool in &services {
+            merger.add(tool, index, Kind::ToolService)?;
         }
 
         merged_from.push(json!({
@@ -480,17 +537,6 @@ pub fn merge_inventories(
         }
     }
 
-    // A tool's own reference must not collide with anything it helped describe.
-    for tool in tool_components.iter_mut().chain(tool_services.iter_mut()) {
-        let taken = tool
-            .get("bom-ref")
-            .and_then(Value::as_str)
-            .is_some_and(|reference| merger.references.contains_key(reference));
-        if let (true, Some(fields)) = (taken, tool.as_object_mut()) {
-            fields.remove("bom-ref");
-        }
-    }
-
     let dependencies: Vec<Value> = merger
         .dependency_order
         .iter()
@@ -507,6 +553,7 @@ pub fn merge_inventories(
         })
         .collect();
 
+    let [components, services, tool_components, tool_services] = merger.lists;
     let mut tools = json!({ "components": tool_components });
     if !tool_services.is_empty() {
         tools["services"] = json!(tool_services);
@@ -521,11 +568,11 @@ pub fn merge_inventories(
             "tools": tools,
             "properties": merged_from,
         },
-        "components": merger.components,
+        "components": components,
         "dependencies": dependencies,
     });
-    if !merger.services.is_empty() {
-        document["services"] = json!(merger.services);
+    if !services.is_empty() {
+        document["services"] = json!(services);
     }
     if !links.is_empty() {
         document["externalReferences"] = json!(links);
@@ -624,18 +671,129 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_whose_reference_is_taken_loses_the_reference_not_the_entry() {
+    fn a_tool_and_a_component_sharing_a_reference_is_an_error() {
         let mut document = base();
         document["metadata"] = json!({
             "tools": { "components": [{ "type": "application", "name": "scanner", "bom-ref": "x" }] },
         });
         document["components"] = json!([{ "type": "library", "name": "lib", "bom-ref": "x" }]);
-        let result = merged(&[source("a.json", document)]);
+        let error =
+            merge_inventories(&[source("a.json", document)], "1", SERIAL, TIME).unwrap_err();
+        assert!(error.contains("\"x\""), "{error}");
+    }
+
+    #[test]
+    fn the_same_tool_named_by_two_inventories_is_listed_once() {
+        let tool =
+            json!({ "type": "application", "name": "scanner", "version": "2", "bom-ref": "t" });
+        let with_tool = |name: &str| {
+            let mut document = base();
+            document["metadata"] = json!({ "tools": { "components": [tool.clone()] } });
+            source(name, document)
+        };
+        let result = merged(&[with_tool("a.json"), with_tool("b.json")]);
         let tools = result.document["metadata"]["tools"]["components"]
             .as_array()
             .unwrap();
-        assert_eq!(tools[1]["name"], "scanner");
-        assert!(tools[1].get("bom-ref").is_none());
+        assert_eq!(tools.len(), 2, "{tools:?}");
+        assert_eq!(tools[1], tool);
+    }
+
+    /// Two inventories that each use the reference "x", for different things,
+    /// in the place `put` chooses.
+    fn conflicting(put: impl Fn(&mut Value, &str)) -> String {
+        let mut first = base();
+        put(&mut first, "one meaning");
+        let mut second = base();
+        put(&mut second, "another meaning");
+        merge_inventories(
+            &[source("a.json", first), source("b.json", second)],
+            "1",
+            SERIAL,
+            TIME,
+        )
+        .expect_err("one reference with two meanings was merged")
+    }
+
+    #[test]
+    fn a_reference_is_tracked_wherever_the_format_lets_one_be_defined() {
+        // A service inside a service.
+        let error = conflicting(|document, meaning| {
+            document["services"] = json!([{
+                "name": "outer",
+                "services": [{ "bom-ref": "x", "name": meaning }],
+            }]);
+        });
+        assert!(error.contains("\"x\""), "{error}");
+
+        // A tool.
+        let error = conflicting(|document, meaning| {
+            document["metadata"] = json!({
+                "tools": { "components": [{ "type": "application", "bom-ref": "x", "name": meaning }] },
+            });
+        });
+        assert!(error.contains("\"x\""), "{error}");
+
+        // A place in the source code where something was found.
+        let error = conflicting(|document, meaning| {
+            document["components"] = json!([{
+                "type": "library",
+                "name": "lib",
+                "evidence": { "occurrences": [{ "bom-ref": "x", "location": meaning }] },
+            }]);
+        });
+        assert!(error.contains("\"x\""), "{error}");
+
+        // And across kinds: a nested service in one, a component in the other.
+        let mut first = base();
+        first["services"] =
+            json!([{ "name": "outer", "services": [{ "bom-ref": "x", "name": "s" }] }]);
+        let mut second = base();
+        second["components"] = json!([{ "type": "library", "bom-ref": "x", "name": "c" }]);
+        assert!(merge_inventories(
+            &[source("a.json", first), source("b.json", second)],
+            "1",
+            SERIAL,
+            TIME
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn entries_without_a_reference_are_the_same_whatever_order_their_fields_are_in() {
+        let first = r#"{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"lib","version":"1"}]}"#;
+        let second = r#"{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"version":"1","name":"lib","type":"library"}]}"#;
+        let result = merged(&[
+            parse_inventory("a.json", first.as_bytes()).unwrap(),
+            parse_inventory("b.json", second.as_bytes()).unwrap(),
+        ]);
+        assert_eq!(result.document["components"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn many_tools_do_not_take_forever() {
+        // 40,000 distinct tools took 98 seconds when each was compared with all
+        // the ones before it.
+        let tools: Vec<Value> = (0..40_000)
+            .map(|n| json!({ "type": "application", "name": format!("tool-{n}") }))
+            .collect();
+        let mut document = base();
+        document["metadata"] = json!({ "tools": { "components": tools } });
+        let input = source("a.json", document);
+        let started = std::time::Instant::now();
+        let result = merged(&[input.clone(), input]);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            result.document["metadata"]["tools"]["components"]
+                .as_array()
+                .unwrap()
+                .len(),
+            40_001
+        );
     }
 
     #[test]

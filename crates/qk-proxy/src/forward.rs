@@ -2,7 +2,7 @@
 
 use std::error::Error as StdError;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
 use http::header::{HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, COOKIE, HOST, UPGRADE};
@@ -16,9 +16,10 @@ use tokio::time::Instant;
 
 use crate::body::{Holding, Tracked};
 use crate::config::{Limits, Mode, Scheme, Upstream};
+use crate::lifetime::ConnectionEnd;
 use crate::metrics::Metrics;
 use crate::tunnel;
-use crate::upstream::UpstreamClient;
+use crate::upstream::{refused_as_client, UpstreamClient};
 
 pub(crate) type BoxError = Box<dyn StdError + Send + Sync>;
 pub(crate) type ProxyBody = BoxBody<Bytes, BoxError>;
@@ -39,7 +40,11 @@ const HOP_BY_HOP: [&str; 10] = [
 ];
 
 pub(crate) struct Forwarder {
-    pub(crate) client: UpstreamClient,
+    /// Replaced as a whole at a reload, so a renewed client certificate is used
+    /// by every request that starts after it.
+    pub(crate) client: RwLock<UpstreamClient>,
+    /// The description of the upstream leg, shared with the listener.
+    pub(crate) leg: Arc<RwLock<String>>,
     pub(crate) upstream: Upstream,
     pub(crate) mode: Mode,
     /// Outbound `require`: the upstream leg offers post-quantum key exchange only.
@@ -48,8 +53,6 @@ pub(crate) struct Forwarder {
     pub(crate) metrics: Arc<Metrics>,
     /// One permit per request being forwarded, across all client connections.
     pub(crate) in_flight: Arc<Semaphore>,
-    /// Becomes true when the proxy is stopping; open tunnels close then.
-    pub(crate) stop: watch::Receiver<bool>,
 }
 
 impl Forwarder {
@@ -57,11 +60,15 @@ impl Forwarder {
     ///
     /// `connection` is what keeps the client's connection slot. A tunnel takes a
     /// share of it, so the slot stays taken for as long as the tunnel is open.
+    /// `end` becomes true when the client's connection must end: the proxy is
+    /// stopping, or what authenticated the client no longer holds. An open tunnel
+    /// closes then.
     pub(crate) async fn forward<C: Send + Sync + 'static>(
         &self,
         mut request: Request<Incoming>,
         client: SocketAddr,
         connection: Arc<C>,
+        end: ConnectionEnd,
     ) -> Response<ProxyBody> {
         self.metrics.request();
 
@@ -113,7 +120,12 @@ impl Forwarder {
 
         let limit = usize::try_from(self.limits.max_body_bytes).unwrap_or(usize::MAX);
         let (body, mut body_sent) = Tracked::new(Limited::new(body, limit));
-        let response = self.client.request(Request::from_parts(parts, body));
+        let upstream_client = self
+            .client
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let response = upstream_client.request(Request::from_parts(parts, body));
         tokio::pin!(response);
 
         // The upstream's time to answer starts once the whole request has been
@@ -153,12 +165,23 @@ impl Forwarder {
                 };
                 self.metrics.upstream_error(kind);
                 tracing::warn!(event = "upstream_error", kind, "upstream request failed");
+                if kind == "client_cert" {
+                    // This request's own handshake finished on the proxy's side
+                    // before the upstream refused it, and was described as it
+                    // looked then. Say what is now known.
+                    *self
+                        .leg
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        crate::upstream::REFUSED_AS_CLIENT.to_string();
+                }
+                // In outbound mode the reader of this message is the operator's
+                // own application. In inbound mode it is whoever connected, who
+                // is told nothing about how the inside is set up: the reason is
+                // in the log and the metrics.
                 let message = match (self.mode, kind) {
                     (Mode::Outbound, "client_cert") => {
                         "the remote service asks for a client certificate, and this proxy has none configured or the one it presented was not accepted"
-                    }
-                    (Mode::Inbound, "client_cert") => {
-                        "the application behind this proxy asks for a client certificate, and this proxy has none configured or the one it presented was not accepted"
                     }
                     (Mode::Outbound, "tls") if self.upstream_must_be_post_quantum => {
                         "the remote service could not be reached over TLS with post-quantum key exchange, which this proxy is set to require; it may not offer it, or its certificate may not be trusted"
@@ -189,7 +212,7 @@ impl Forwarder {
                         client_upgrade,
                         upstream_upgrade,
                         self.limits.tunnel_idle_timeout,
-                        self.stop.clone(),
+                        end,
                         self.metrics.clone(),
                         (connection, permit),
                     ));
@@ -441,25 +464,6 @@ fn cause<'a, T: StdError + 'static>(failure: &'a (dyn StdError + 'static)) -> Op
         current = error.source();
     }
     None
-}
-
-/// True when the upstream ended the connection with an alert about the
-/// certificate this proxy presented as a client, or about its not presenting one.
-fn refused_as_client(error: &rustls::Error) -> bool {
-    use rustls::AlertDescription as Alert;
-    matches!(
-        error,
-        rustls::Error::AlertReceived(
-            Alert::CertificateRequired
-                | Alert::BadCertificate
-                | Alert::UnsupportedCertificate
-                | Alert::CertificateRevoked
-                | Alert::CertificateExpired
-                | Alert::CertificateUnknown
-                | Alert::UnknownCA
-                | Alert::AccessDenied
-        )
-    )
 }
 
 fn too_large() -> Response<ProxyBody> {

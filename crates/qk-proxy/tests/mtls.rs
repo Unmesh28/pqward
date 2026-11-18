@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{client, negotiated, plain, send_on, tls_connect, Echo};
+use common::{client, closes_within, negotiated, pki, plain, send_on, tls_connect, Echo};
 use qk_core::{Impersonation, Protection};
 use qk_proxy::{
     start, CertSource, Limits, Mode, Policy, ProxyConfig, Running, Upstream, UpstreamTls,
@@ -24,6 +24,7 @@ use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn temp_path(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -68,14 +69,39 @@ impl Authority {
 
     /// Issue a certificate for `name`, valid from `from_days` to `to_days` from now.
     fn issue_dated(&self, name: &str, usage: Use, from_days: i64, to_days: i64) -> Pair {
+        self.issue_between(
+            name,
+            usage,
+            time::Duration::days(from_days),
+            time::Duration::days(to_days),
+        )
+    }
+
+    /// A client certificate that stops being valid `seconds` from now.
+    fn issue_for_seconds(&self, name: &str, seconds: i64) -> Pair {
+        self.issue_between(
+            name,
+            Use::Client,
+            time::Duration::days(-1),
+            time::Duration::seconds(seconds),
+        )
+    }
+
+    fn issue_between(
+        &self,
+        name: &str,
+        usage: Use,
+        from: time::Duration,
+        to: time::Duration,
+    ) -> Pair {
         let key = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
         let mut params =
             CertificateParams::new(vec![name.to_string(), "127.0.0.1".to_string()]).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();
         params.distinguished_name.push(DnType::CommonName, name);
         let now = time::OffsetDateTime::now_utc();
-        params.not_before = now + time::Duration::days(from_days);
-        params.not_after = now + time::Duration::days(to_days);
+        params.not_before = now + from;
+        params.not_after = now + to;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![match usage {
             Use::Server => ExtendedKeyUsagePurpose::ServerAuth,
@@ -375,7 +401,10 @@ async fn an_outbound_proxy_without_a_certificate_answers_502_and_says_why() {
 
     // The handshake to the upstream finishes on our side before the upstream has
     // judged our (missing) certificate. The leg must not be called verified.
-    assert_eq!(sidecar.upstream_leg(), "TLS, not yet observed");
+    assert_eq!(
+        sidecar.upstream_leg(),
+        "TLS, the upstream refused this proxy as a client"
+    );
 
     let response = plain(sidecar.addr, REQUEST).await;
     assert!(response.starts_with("HTTP/1.1 502"), "{response}");
@@ -385,6 +414,12 @@ async fn an_outbound_proxy_without_a_certificate_answers_502_and_says_why() {
     assert!(
         metrics.contains("quantumkit_upstream_errors_total{kind=\"client_cert\"} 1\n"),
         "{metrics}"
+    );
+    // The request's own handshake also finished on our side before the refusal.
+    // That must not turn the description into "verified" either.
+    assert_eq!(
+        sidecar.upstream_leg(),
+        "TLS, the upstream refused this proxy as a client"
     );
 }
 
@@ -598,4 +633,320 @@ fn a_client_certificate_needs_an_https_upstream() {
         "version = 1\nupstream = \"http://127.0.0.1:3000\"\ndev_cert = true\n[upstream_tls]\nclient_cert = \"me.pem\"\nclient_key = \"me.key\"",
     );
     assert!(error.contains("https://"), "{error}");
+}
+
+// ---- A session must not outlive what authenticated it ----
+
+#[tokio::test]
+async fn an_expired_certificate_cannot_come_back_by_resuming_an_earlier_session() {
+    let setup = setup().await;
+    let identity = setup.authority.issue_for_seconds("billing", 3);
+    // One configuration, so the second connection has the first one's session
+    // tickets and offers to resume.
+    let tls = setup.authority.client_tls(Some(&identity));
+
+    assert_eq!(status(setup.proxy.addr, tls.clone()).await, Ok(200));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let later = status(setup.proxy.addr, tls).await;
+    assert!(later.is_err(), "served after expiry: {later:?}");
+    assert_eq!(setup.echo.requests.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_connection_ends_when_the_certificate_that_opened_it_expires() {
+    let setup = setup().await;
+    let identity = setup.authority.issue_for_seconds("billing", 3);
+    let tls = setup.authority.client_tls(Some(&identity));
+    let mut stream = tls_connect(setup.proxy.addr, tls).await.unwrap();
+
+    stream
+        .write_all(b"GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buffer = [0u8; 4096];
+    let read = stream.read(&mut buffer).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1 200"),
+        "the first request should be served"
+    );
+
+    // Well inside the 60-second idle limit: only the expiry can close it.
+    let closed = closes_within(&mut stream, Duration::from_secs(8)).await;
+    assert!(closed.is_some(), "still open after the certificate expired");
+}
+
+#[tokio::test]
+async fn an_open_connection_does_not_outlive_a_change_of_authority() {
+    let old = Authority::new();
+    let new = Authority::new();
+    let server = old.issue("localhost", Use::Server);
+    let echo = Echo::start().await;
+    let config = inbound_config(echo.addr, &server, &old);
+    let proxy = start(config.clone()).await.unwrap();
+    let identity = old.issue("billing", Use::Client);
+
+    let mut stream = tls_connect(proxy.addr, old.client_tls(Some(&identity)))
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buffer = [0u8; 4096];
+    let read = stream.read(&mut buffer).await.unwrap();
+    assert!(String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1 200"));
+
+    let mut reloaded = config;
+    reloaded.client_ca = Some(new.ca.clone());
+    proxy.reload(&reloaded).unwrap();
+
+    // The connection was made on the old authority's word. It is closed, not
+    // left to serve whoever holds it.
+    let closed = closes_within(&mut stream, Duration::from_secs(5)).await;
+    assert!(closed.is_some(), "still open after the authority changed");
+    assert_eq!(echo.requests.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn an_open_websocket_does_not_outlive_a_change_of_authority() {
+    let old = Authority::new();
+    let new = Authority::new();
+    let server = old.issue("localhost", Use::Server);
+    // An upstream that accepts the upgrade and then just holds the connection.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                    .await;
+                while matches!(stream.read(&mut buffer).await, Ok(read) if read > 0) {}
+            });
+        }
+    });
+    let config = inbound_config(upstream, &server, &old);
+    let proxy = start(config.clone()).await.unwrap();
+    let identity = old.issue("billing", Use::Client);
+
+    let mut stream = tls_connect(proxy.addr, old.client_tls(Some(&identity)))
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            b"GET /socket HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut buffer = [0u8; 4096];
+    let read = stream.read(&mut buffer).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1 101"),
+        "{}",
+        String::from_utf8_lossy(&buffer[..read])
+    );
+
+    let mut reloaded = config;
+    reloaded.client_ca = Some(new.ca.clone());
+    proxy.reload(&reloaded).unwrap();
+    let closed = closes_within(&mut stream, Duration::from_secs(5)).await;
+    assert!(
+        closed.is_some(),
+        "the tunnel is still open after the authority changed"
+    );
+}
+
+// ---- The default policy enforces it too ----
+
+/// An inbound proxy with a classical server certificate and policy `prefer`,
+/// asking clients for a certificate from the classical test authority. Classical
+/// on purpose: TLS 1.2 and classical-only clients can complete a handshake with
+/// it, so their refusal is about the client certificate and nothing else.
+#[tokio::test]
+async fn under_prefer_every_kind_of_client_needs_a_certificate() {
+    use rustls::pki_types::pem::PemObject;
+    let classical = pki();
+    let echo = Echo::start().await;
+    let mut config = common::config(echo.addr, &classical);
+    assert_eq!(config.policy, Policy::Prefer);
+    config.client_ca = Some(classical.ca.clone());
+    let proxy = start(config).await.unwrap();
+
+    let kinds: [(
+        &str,
+        Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+        bool,
+    ); 3] = [
+        ("post-quantum", vec![kx_group::X25519MLKEM768], false),
+        ("classical", vec![kx_group::X25519], false),
+        ("TLS 1.2", vec![kx_group::X25519], true),
+    ];
+    for (kind, groups, tls12_only) in kinds {
+        let builder = |identity: bool| {
+            let mut provider = aws_lc_rs::default_provider();
+            provider.kx_groups = groups.clone();
+            let versions: &[&rustls::SupportedProtocolVersion] = if tls12_only {
+                &[&rustls::version::TLS12]
+            } else {
+                &[&rustls::version::TLS13]
+            };
+            let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_root_certificates(classical.roots.clone());
+            if identity {
+                builder
+                    .with_client_auth_cert(
+                        CertificateDer::pem_file_iter(&classical.cert)
+                            .unwrap()
+                            .map(Result::unwrap)
+                            .collect(),
+                        PrivateKeyDer::from_pem_file(&classical.key).unwrap(),
+                    )
+                    .unwrap()
+            } else {
+                builder.with_no_client_auth()
+            }
+        };
+        let before = echo.requests.load(Ordering::Relaxed);
+        let anonymous = status(proxy.addr, builder(false)).await;
+        assert!(
+            anonymous.is_err(),
+            "{kind} client served without a certificate"
+        );
+        assert_eq!(echo.requests.load(Ordering::Relaxed), before, "{kind}");
+        // And the same kind of client is served once it has one, so the refusal
+        // above was about the certificate.
+        assert_eq!(status(proxy.addr, builder(true)).await, Ok(200), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_tls_1_2_session_cannot_be_resumed_past_the_certificate_check() {
+    use rustls::pki_types::pem::PemObject;
+    let classical = pki();
+    let echo = Echo::start().await;
+    let mut config = common::config(echo.addr, &classical);
+    config.client_ca = Some(classical.ca.clone());
+    let proxy = start(config).await.unwrap();
+
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![kx_group::X25519];
+    let tls = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(classical.roots.clone())
+        .with_client_auth_cert(
+            CertificateDer::pem_file_iter(&classical.cert)
+                .unwrap()
+                .map(Result::unwrap)
+                .collect(),
+            PrivateKeyDer::from_pem_file(&classical.key).unwrap(),
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let stream = tls_connect(proxy.addr, tls.clone()).await.unwrap();
+        let (_, session) = stream.get_ref();
+        assert_eq!(
+            session.handshake_kind(),
+            Some(rustls::HandshakeKind::Full),
+            "a resumed session skips the certificate check"
+        );
+    }
+}
+
+// ---- Renewing the certificate the proxy presents ----
+
+#[tokio::test]
+async fn a_reload_picks_up_a_renewed_upstream_client_certificate() {
+    let setup = setup().await;
+    let stranger = Authority::new().issue("orders-sidecar", Use::Client);
+    let sidecar = outbound(&setup.proxy, &setup.authority, Some(&stranger)).await;
+    let response = plain(sidecar.addr, REQUEST).await;
+    assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+
+    // The same file names, now holding a certificate the upstream accepts.
+    let renewed = setup.authority.issue("orders-sidecar", Use::Client);
+    std::fs::copy(&renewed.cert, &stranger.cert).unwrap();
+    std::fs::copy(&renewed.key, &stranger.key).unwrap();
+    let config = ProxyConfig {
+        mode: Mode::Outbound,
+        listen: "127.0.0.1:0".parse().unwrap(),
+        upstream: Upstream::parse(&format!("https://127.0.0.1:{}", setup.proxy.addr.port()))
+            .unwrap(),
+        policy: Policy::Require,
+        cert: CertSource::None,
+        client_ca: None,
+        admin_listen: "127.0.0.1:0".parse().unwrap(),
+        upstream_tls: UpstreamTls {
+            ca: Some(setup.authority.ca.clone()),
+            pin: None,
+            client_cert: Some(stranger.cert.clone()),
+            client_key: Some(stranger.key.clone()),
+        },
+        limits: Limits::default(),
+    };
+    sidecar.reload(&config).unwrap();
+
+    let response = plain(sidecar.addr, REQUEST).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(sidecar.upstream_leg(), "TLS 1.3, X25519MLKEM768, verified");
+}
+
+#[tokio::test]
+async fn a_reload_with_an_unusable_upstream_certificate_changes_nothing() {
+    let setup = setup().await;
+    let identity = setup.authority.issue("orders-sidecar", Use::Client);
+    let sidecar = outbound(&setup.proxy, &setup.authority, Some(&identity)).await;
+    let config = ProxyConfig {
+        mode: Mode::Outbound,
+        listen: "127.0.0.1:0".parse().unwrap(),
+        upstream: Upstream::parse(&format!("https://127.0.0.1:{}", setup.proxy.addr.port()))
+            .unwrap(),
+        policy: Policy::Require,
+        cert: CertSource::None,
+        client_ca: None,
+        admin_listen: "127.0.0.1:0".parse().unwrap(),
+        upstream_tls: UpstreamTls {
+            ca: Some(setup.authority.ca.clone()),
+            pin: None,
+            client_cert: Some(identity.cert.clone()),
+            client_key: Some(identity.key.clone()),
+        },
+        limits: Limits::default(),
+    };
+    std::fs::write(&identity.key, "not a key").unwrap();
+    assert!(sidecar.reload(&config).is_err());
+    // Still using the certificate it started with.
+    let response = plain(sidecar.addr, REQUEST).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[tokio::test]
+async fn an_inbound_proxy_refused_by_its_upstream_tells_outside_clients_nothing_about_it() {
+    let setup = setup().await;
+    // A second inbound proxy in front of the first, with no certificate to present.
+    let front_pki = pki();
+    let mut config = common::config(setup.proxy.addr, &front_pki);
+    config.upstream =
+        Upstream::parse(&format!("https://127.0.0.1:{}", setup.proxy.addr.port())).unwrap();
+    config.upstream_tls.ca = Some(setup.authority.ca.clone());
+    let front = start(config).await.unwrap();
+
+    let reply = common::get(front.addr, &front_pki, "/").await;
+    assert_eq!(reply.status, 502);
+    assert!(
+        !reply.text().contains("certificate"),
+        "an outside client was told how the inside is set up: {}",
+        reply.text()
+    );
+    // The operator still sees why.
+    assert!(front
+        .metrics()
+        .render()
+        .contains("quantumkit_upstream_errors_total{kind=\"client_cert\"} 1\n"));
 }

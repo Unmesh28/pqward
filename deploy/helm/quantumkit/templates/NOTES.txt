@@ -23,6 +23,10 @@ WARNING: this install uses a self-signed development certificate. Clients cannot
 At start the proxy logs one warning that its private key file is readable by a
 group: Kubernetes mounts Secrets that way for a container that does not run as
 root. Only this pod's own group can read it.
+
+The proxy reads its certificates when it starts. After renewing one in a Secret:
+
+  kubectl rollout restart deployment/{{ include "quantumkit.fullname" . }}
 {{- else }}
 Outbound mode: the proxy has to run in the same pod as the application that uses
 it, so this chart installed only its configuration (ConfigMap {{ include "quantumkit.fullname" . }}).
