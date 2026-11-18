@@ -58,10 +58,9 @@ fn an_application_reaches_a_remote_service_through_the_outbound_proxy() {
 }
 
 #[test]
-fn the_started_event_names_the_mode() {
+fn the_started_event_names_the_mode_and_the_check_is_logged() {
     let (_runtime, _peer, url, pin) = remote(Groups::Both);
-    let args = [
-        "proxy",
+    let proxy = Proxy::start(&[
         "--outbound",
         "--listen",
         "127.0.0.1:0",
@@ -71,28 +70,13 @@ fn the_started_event_names_the_mode() {
         &url,
         "--upstream-pin",
         &pin,
-    ];
-    let mut child = assert_cmd::cargo::CommandCargoExt::cargo_bin("quantumkit")
-        .map(|mut command: std::process::Command| {
-            command
-                .args(args)
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap()
-        })
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
-        &mut line,
-    )
-    .unwrap();
-    let _ = child.kill();
-    let _ = child.wait();
-    let started: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(started["event"], "started");
-    assert_eq!(started["mode"], "outbound");
-    assert_eq!(started["upstream_leg"], "TLS 1.3, X25519MLKEM768, pinned");
+    ]);
+    assert_eq!(proxy.started["mode"], "outbound");
+    assert_eq!(
+        proxy.started["upstream_leg"],
+        "TLS 1.3, X25519MLKEM768, pinned"
+    );
+    assert_eq!(proxy.stop(), Some(0));
 }
 
 #[test]

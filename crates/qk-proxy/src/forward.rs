@@ -24,8 +24,10 @@ pub(crate) type BoxError = Box<dyn StdError + Send + Sync>;
 pub(crate) type ProxyBody = BoxBody<Bytes, BoxError>;
 
 /// Headers that describe one connection and must not travel to the next (RFC 9110, 7.6.1).
-const HOP_BY_HOP: [&str; 9] = [
+const HOP_BY_HOP: [&str; 10] = [
     "connection",
+    // Belongs to an HTTP/1.1 upgrade to cleartext HTTP/2, which is never forwarded.
+    "http2-settings",
     "keep-alive",
     "proxy-authenticate",
     "proxy-authorization",
@@ -82,20 +84,23 @@ impl Forwarder {
             return too_large();
         }
 
-        // A request to switch protocols (a WebSocket). Only HTTP/1.1 has upgrades.
+        // A request to open a WebSocket. That is the only protocol switch carried:
+        // anything else (cleartext HTTP/2, say) would hand the client a channel to
+        // the application that bypasses everything this proxy checks and rewrites.
         let protocol = request
             .headers()
             .get(UPGRADE)
-            .filter(|_| {
+            .filter(|protocol| {
                 request.version() == Version::HTTP_11
                     && names_token(request.headers(), CONNECTION, "upgrade")
+                    && protocol.as_bytes().eq_ignore_ascii_case(b"websocket")
             })
             .cloned();
         let client_upgrade = protocol.is_some().then(|| hyper::upgrade::on(&mut request));
 
         let (mut parts, body) = request.into_parts();
-        if let Err(status) = prepare(&self.upstream, self.mode, &mut parts, client) {
-            return error(status, "this request cannot be forwarded as it is written");
+        if let Err(refusal) = prepare(&self.upstream, self.mode, &mut parts, client) {
+            return error(refusal.status, refusal.reason);
         }
         if let Some(protocol) = &protocol {
             // These two are hop-by-hop and were removed; an upgrade is the one
@@ -206,6 +211,34 @@ async fn until(deadline: Option<Instant>) {
     }
 }
 
+/// Why a request is not forwarded.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub(crate) status: StatusCode,
+    pub(crate) reason: &'static str,
+}
+
+const NOT_FORWARDABLE: Refusal = Refusal {
+    status: StatusCode::BAD_REQUEST,
+    reason: "this request cannot be forwarded as it is written",
+};
+
+const OTHER_HOST: Refusal = Refusal {
+    status: StatusCode::MISDIRECTED_REQUEST,
+    reason: "this proxy forwards to one service only, and the request named another host. It is not a general HTTP proxy: point the application at its address directly instead of setting it as HTTP_PROXY",
+};
+
+/// True when an absolute-form request target names the upstream itself.
+fn names_upstream(uri: &Uri, upstream: &Upstream) -> bool {
+    let host = uri.host().unwrap_or_default();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    host.eq_ignore_ascii_case(&upstream.host)
+        && uri.port_u16().is_none_or(|port| port == upstream.port)
+}
+
 /// Rewrite a request head for the upstream, or say why it must be refused.
 ///
 /// Everything a client can use to make the upstream believe something false is
@@ -215,7 +248,15 @@ pub(crate) fn prepare(
     mode: Mode,
     parts: &mut Parts,
     client: SocketAddr,
-) -> Result<(), StatusCode> {
+) -> Result<(), Refusal> {
+    // An application that treats an outbound proxy as a general one sends it
+    // requests for any host, credentials included. Those must not be delivered
+    // to the one configured service as if they were meant for it.
+    let absolute = parts.version < Version::HTTP_2 && parts.uri.scheme().is_some();
+    if mode == Mode::Outbound && absolute && !names_upstream(&parts.uri, upstream) {
+        return Err(OTHER_HOST);
+    }
+
     // Only origin-form targets (`/path?query`) are forwarded. `*`, `host:port` and
     // anything else would otherwise be glued onto the upstream address.
     let path = parts
@@ -223,7 +264,7 @@ pub(crate) fn prepare(
         .path_and_query()
         .map(|path| path.as_str())
         .filter(|path| path.starts_with('/'))
-        .ok_or(StatusCode::BAD_REQUEST)?
+        .ok_or(NOT_FORWARDABLE)?
         .to_string();
 
     let scheme = match upstream.scheme {
@@ -235,18 +276,18 @@ pub(crate) fn prepare(
         .authority(upstream.authority())
         .path_and_query(path)
         .build()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        .map_err(|_| NOT_FORWARDABLE)?;
 
     match mode {
         Mode::Inbound => {
             // Exactly one host, in plain visible ASCII, or none at all.
             let mut hosts = parts.headers.get_all(HOST).iter();
             let host = match (hosts.next(), hosts.next()) {
-                (Some(_), Some(_)) => return Err(StatusCode::BAD_REQUEST),
+                (Some(_), Some(_)) => return Err(NOT_FORWARDABLE),
                 (Some(value), None) => {
-                    let host = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+                    let host = value.to_str().map_err(|_| NOT_FORWARDABLE)?;
                     if host.is_empty() || !host.bytes().all(|b| b.is_ascii_graphic()) {
-                        return Err(StatusCode::BAD_REQUEST);
+                        return Err(NOT_FORWARDABLE);
                     }
                     Some(host.to_string())
                 }
@@ -421,6 +462,14 @@ mod tests {
     }
 
     fn prepared(target: &str, headers: &[(&str, &str)]) -> Result<Parts, StatusCode> {
+        prepared_in(Mode::Inbound, target, headers)
+    }
+
+    fn prepared_in(
+        mode: Mode,
+        target: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Parts, StatusCode> {
         let mut request = Request::builder().uri(target);
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -428,10 +477,11 @@ mod tests {
         let (mut parts, ()) = request.body(()).unwrap().into_parts();
         prepare(
             &upstream(),
-            Mode::Inbound,
+            mode,
             &mut parts,
             "192.0.2.1:5555".parse().unwrap(),
-        )?;
+        )
+        .map_err(|refusal| refusal.status)?;
         Ok(parts)
     }
 
@@ -494,5 +544,32 @@ mod tests {
         );
         assert_eq!(get("x-forwarded-port"), None);
         assert_eq!(get("x-forwarded-ssl"), None);
+    }
+
+    #[test]
+    fn outbound_refuses_an_absolute_target_for_another_host() {
+        for target in [
+            "http://other.example/x",
+            "https://other.example/x",
+            "http://127.0.0.1:9999/x",
+            "http://127.0.0.2:3000/x",
+        ] {
+            assert_eq!(
+                prepared_in(Mode::Outbound, target, &[]).unwrap_err(),
+                StatusCode::MISDIRECTED_REQUEST,
+                "{target}"
+            );
+        }
+        for target in [
+            "/x",
+            "http://127.0.0.1:3000/x",
+            "http://127.0.0.1/x",
+            "HTTP://127.0.0.1:3000/x",
+        ] {
+            let parts = prepared_in(Mode::Outbound, target, &[("host", "anything")]).unwrap();
+            assert_eq!(parts.uri.host(), Some("127.0.0.1"), "{target}");
+            assert_eq!(parts.uri.port_u16(), Some(3000), "{target}");
+            assert_eq!(parts.headers["host"], "127.0.0.1:3000");
+        }
     }
 }

@@ -31,7 +31,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check whether TLS endpoints are protected against recorded-traffic decryption.
+    /// Check whether TLS or SSH servers are protected against recorded-traffic decryption.
     ///
     /// Exit codes: 0 every target is protected; 1 at least one is not protected;
     /// 2 none is unprotected but at least one could not be assessed; 64 bad usage.
@@ -59,7 +59,8 @@ enum Command {
 
 #[derive(Args)]
 struct ScanArgs {
-    /// Hosts to scan: a host name, host:port, or an https:// address. Port defaults to 443.
+    /// Servers to scan: a host name, host:port or https:// address (TLS, port 443
+    /// unless given), or ssh://host[:port] for an SSH server (port 22 unless given).
     targets: Vec<String>,
 
     /// File with one target per line. Lines starting with # are comments.

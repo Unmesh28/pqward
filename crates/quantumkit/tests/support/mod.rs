@@ -37,6 +37,8 @@ pub struct Proxy {
     events: Receiver<Value>,
     pub listen: String,
     pub admin: String,
+    /// The `started` event.
+    pub started: Value,
 }
 
 impl Proxy {
@@ -63,10 +65,12 @@ impl Proxy {
             events,
             listen: String::new(),
             admin: String::new(),
+            started: Value::Null,
         };
         let started = proxy.wait_for("started");
         proxy.listen = started["listen"].as_str().unwrap().to_string();
         proxy.admin = started["admin"].as_str().unwrap().to_string();
+        proxy.started = started;
         proxy
     }
 

@@ -152,6 +152,7 @@ pub fn assess(
             ProbeResult::Rejected { .. } => Some(false),
             _ => None,
         },
+        note: None,
         max_tls_version: default_connected
             .as_ref()
             .map(|connected| Finding::observed(connected.tls_version)),
@@ -497,12 +498,12 @@ mod tests {
     #[test]
     fn cipher_of_the_browser_like_probe_is_reported() {
         let default = ProbeResult::Connected(Connected {
-            cipher_suite: Some("TLS13_AES_128_GCM_SHA256".to_string()),
+            cipher_suite: Some("TLS_AES_128_GCM_SHA256".to_string()),
             ..connected(HYBRID, Tls13, None)
         });
         let r = assess(&t(), &conn(HYBRID, Tls13, None), &default, &rej());
         let cipher = r.cipher.unwrap();
-        assert_eq!(cipher.value, "TLS13_AES_128_GCM_SHA256");
+        assert_eq!(cipher.value, "TLS_AES_128_GCM_SHA256");
         assert_eq!(cipher.evidence, Evidence::Observed);
     }
 

@@ -14,13 +14,19 @@ const HELLO_ABORTED: &str = "The connection was closed without a TLS reply when 
 const PREFERS_CLASSICAL: &str = "This server supports post-quantum key exchange but prefers a classical one. Put X25519MLKEM768, the group browsers offer, first in its key-exchange group list.";
 const INCONSISTENT: &str = "Scan again. If the answer keeps changing, the servers behind this name are not all configured the same way.";
 const SSH_UPGRADE: &str = "Upgrade the SSH server to OpenSSH 9.0 or later; post-quantum key exchange is then on by default (ML-KEM from 9.9). If it is already that new, check that KexAlgorithms in sshd_config does not leave it out.";
+const SSH_GENERIC: &str = "Enable a post-quantum key exchange on this SSH server (mlkem768x25519-sha256 or sntrup761x25519-sha512), or upgrade it to a version that has one.";
 const TOO_OLD: &str = "This server only speaks TLS 1.1 or older, which is too old to assess. Upgrade it to TLS 1.3 first.";
 
 /// The fix for a report, if there is something the operator can do.
 pub(crate) fn fix_for(report: &TargetReport) -> Option<String> {
     if report.protocol == Protocol::Ssh {
-        return (report.recorded_traffic == Protection::NotProtected)
-            .then(|| SSH_UPGRADE.to_string());
+        // The upgrade advice names OpenSSH only when the server said it is OpenSSH.
+        let is_openssh = report
+            .server_software
+            .as_ref()
+            .is_some_and(|software| software.value.starts_with("OpenSSH"));
+        let advice = if is_openssh { SSH_UPGRADE } else { SSH_GENERIC };
+        return (report.recorded_traffic == Protection::NotProtected).then(|| advice.to_string());
     }
     match (report.recorded_traffic, report.unknown_reason) {
         (Protection::NotProtected, _) if report.pq_group.is_some() => {

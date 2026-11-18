@@ -48,13 +48,13 @@ Write the target as `ssh://host` (port 22 unless you give another):
 $ quantumkit scan ssh://git.example.com
 ssh://git.example.com:22
   Recorded-traffic protection   YES       post-quantum key exchange offered: mlkem768x25519-sha256 (observed)
-  Chosen by                     the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default
+  Chosen by                     the client; OpenSSH 9.9 and later pick this one by default, OpenSSH 9.0 to 9.8 get a classical one
   Older clients                 still get classical key exchange (observed)
-  Future-impersonation safety   NOT YET   host keys are classical: ssh-ed25519 (observed)
+  Future-impersonation safety   NOT YET   host keys offered: ssh-ed25519 (observed)
                                           Nothing to do: no post-quantum host key type is standardized yet.
 ```
 
-An SSH server announces what it offers before any login, so the scan needs no account: it reads the offer and disconnects. In SSH the client decides which key exchange is used, so YES means the server offers a post-quantum one, not that every client will choose it.
+An SSH server announces what it offers before any login, so the scan needs no account: it reads the offer and disconnects. In SSH the client decides which key exchange is used, so YES means the server offers a post-quantum one, not that every client will choose it. The "Chosen by" line says which OpenSSH versions do, for the particular key exchanges this server offers.
 
 ### A cryptographic inventory
 
@@ -125,6 +125,10 @@ The application sends plain HTTP to `http://127.0.0.1:8080`; QuantumKit makes th
 
 In this mode the policy is about the connection out. `prefer` uses post-quantum key exchange when the remote service offers it and logs and counts when it does not. `require` refuses to connect to a service that does not offer it, and your application gets a 502 that says why. The proxy sends the remote service its own host name and adds nothing about your application.
 
+Outbound mode forwards to that one service and nothing else. It is not a general HTTP proxy: do not set it as `HTTP_PROXY`. A request that names another host is refused with status 421, so that an application's credentials are never delivered to the wrong service by mistake.
+
+When it starts, the proxy makes one connection to the remote service to check it, and logs and counts it like any other. After that it connects only when your application sends a request.
+
 `doctor --outbound ...` checks the remote service and tells you which key exchange it negotiates.
 
 ### Two policies
@@ -164,6 +168,7 @@ When something goes wrong the client gets a short plain-text answer from the pro
 | Status | Meaning |
 |---|---|
 | 400 | The request could not be forwarded as written |
+| 421 | Outbound mode only: the request named a host other than the configured service |
 | 413 | The request body is larger than the limit |
 | 502 | Your application did not answer, or its certificate was not trusted |
 | 503 | The proxy is already forwarding as many requests as it is set to allow |
@@ -233,7 +238,7 @@ docker run -p 8443:8443 -v "$PWD/certs:/certs:ro" quantumkit \
 - It cannot give you a post-quantum certificate for a public website. That depends on browsers and certificate authorities.
 - It cannot fix devices with built-in RSA or elliptic-curve keys.
 - `scan` looks at TLS and SSH endpoints. It does not inspect source code, databases or stored files.
-- The proxy forwards HTTP and WebSockets. It does not carry other protocols.
+- The proxy forwards HTTP and WebSockets. It does not carry other protocols; a request to switch to anything else is forwarded as an ordinary request.
 - It assesses the server that answers. If that is a CDN or load balancer, the connection behind it is not seen.
 - A host name with several addresses is assessed at one of them. The JSON report names it.
 - It offers the post-quantum key exchanges its TLS library supports: X25519MLKEM768, SecP256r1MLKEM768, ML-KEM-768 and ML-KEM-1024. A server that supports only SecP384r1MLKEM1024 is reported as refusing what QuantumKit can offer.

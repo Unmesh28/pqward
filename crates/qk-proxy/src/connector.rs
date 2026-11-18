@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 
 use http::Uri;
@@ -26,6 +26,10 @@ pub(crate) struct Observing {
     pub(crate) inner: HttpsConnector<HttpConnector>,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) policy: Policy,
+    /// `verified` or `pinned`.
+    pub(crate) trust: &'static str,
+    /// The description of the upstream leg, kept current by real connections.
+    pub(crate) leg: Arc<RwLock<String>>,
 }
 
 impl Service<Uri> for Observing {
@@ -41,6 +45,8 @@ impl Service<Uri> for Observing {
         let connecting = self.inner.call(uri);
         let metrics = self.metrics.clone();
         let policy = self.policy;
+        let trust = self.trust;
+        let leg = self.leg.clone();
         Box::pin(async move {
             let stream = connecting.await?;
             if let MaybeHttpsStream::Https(tls) = &stream {
@@ -53,6 +59,8 @@ impl Service<Uri> for Observing {
                     .negotiated_key_exchange_group()
                     .map(|group| Group::from_iana(u16::from(group.name())));
                 metrics.upstream_handshake(group.as_ref(), version);
+                *leg.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    crate::upstream::describe(version, group.as_ref(), trust);
                 tracing::info!(
                     event = "upstream_connection",
                     tls = %version,

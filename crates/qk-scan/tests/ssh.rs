@@ -247,3 +247,69 @@ fn ssh_targets_parse_and_print() {
         "a user name is ignored"
     );
 }
+
+async fn note(kex: &'static [&'static str]) -> String {
+    let (report, _) = scan(Server::Offers(kex)).await;
+    assert_eq!(report.recorded_traffic, Protection::Protected);
+    report.note.unwrap()
+}
+
+#[tokio::test]
+async fn who_gets_the_post_quantum_exchange_depends_on_what_is_offered() {
+    assert_eq!(
+        note(&["sntrup761x25519-sha512", "curve25519-sha256"]).await,
+        "the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default"
+    );
+    assert_eq!(
+        note(MODERN).await,
+        "the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default"
+    );
+    assert_eq!(
+        note(&["mlkem768x25519-sha256", "curve25519-sha256"]).await,
+        "the client; OpenSSH 9.9 and later pick this one by default, OpenSSH 9.0 to 9.8 get a classical one"
+    );
+    assert_eq!(
+        note(&[
+            "mlkem768nistp256-sha256",
+            "mlkem1024nistp384-sha384",
+            "curve25519-sha256"
+        ])
+        .await,
+        "the client; no OpenSSH release supports these, so OpenSSH clients get a classical one"
+    );
+}
+
+#[tokio::test]
+async fn repeated_names_are_reported_once() {
+    let (report, _) = scan(Server::Offers(&[
+        "mlkem768x25519-sha256",
+        "mlkem768x25519-sha256",
+        "curve25519-sha256",
+    ]))
+    .await;
+    assert_eq!(
+        report.ssh_kex.unwrap().value,
+        ["mlkem768x25519-sha256", "curve25519-sha256"]
+    );
+}
+
+#[tokio::test]
+async fn an_absurd_number_of_names_is_not_an_offer() {
+    static MANY: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let many = MANY.get_or_init(|| {
+        (0..300)
+            .map(|index| &*Box::leak(format!("kex-{index}").into_boxed_str()))
+            .collect()
+    });
+    let (report, _) = scan(Server::Offers(many)).await;
+    assert_eq!(report.recorded_traffic, Protection::Unknown);
+}
+
+#[tokio::test]
+async fn the_fix_names_openssh_only_when_the_server_says_it_is_openssh() {
+    let (report, _) = scan(Server::Offers(CLASSICAL)).await;
+    assert!(report
+        .fix
+        .unwrap()
+        .starts_with("Upgrade the SSH server to OpenSSH 9.0 or later"));
+}

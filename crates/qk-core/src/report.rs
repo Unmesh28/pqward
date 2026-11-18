@@ -98,6 +98,9 @@ pub struct TargetReport {
     /// Group the server chose from a browser-like offer.
     pub preferred_group: Option<Finding<Group>>,
     pub classical_accepted: Option<bool>,
+    /// A qualifier the verdict needs to be read with. For SSH: which clients
+    /// actually end up with the post-quantum key exchange.
+    pub note: Option<String>,
     pub max_tls_version: Option<Finding<TlsVersion>>,
     /// Cipher suite the server chose from a browser-like offer.
     pub cipher: Option<Finding<String>>,
@@ -130,6 +133,7 @@ impl TargetReport {
             pq_group: None,
             preferred_group: None,
             classical_accepted: None,
+            note: None,
             max_tls_version: None,
             cipher: None,
             impersonation: Impersonation::Unknown,

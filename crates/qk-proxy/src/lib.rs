@@ -35,5 +35,7 @@ pub use tls::{
 /// configuration gives it, and describe what was negotiated. `None` for a
 /// plaintext upstream or when the handshake does not succeed.
 pub async fn observe_upstream(config: &ProxyConfig) -> Option<String> {
-    upstream::observe_leg(config).await
+    upstream::observe_leg(config)
+        .await
+        .map(|observed| observed.text)
 }

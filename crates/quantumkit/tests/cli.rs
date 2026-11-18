@@ -213,7 +213,7 @@ async fn cbom_is_printed_and_does_not_change_the_exit_code() {
         .collect();
     assert!(references.contains(&format!("protocol:{}", addr(&protected)).as_str()));
     assert!(references.contains(&format!("protocol:{}", addr(&classical)).as_str()));
-    assert!(references.contains(&"algorithm:X25519MLKEM768"));
+    assert!(references.contains(&"algorithm:key-exchange:X25519MLKEM768"));
 }
 
 #[test]

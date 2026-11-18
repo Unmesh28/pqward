@@ -4,7 +4,7 @@
 //! is verified like any other TLS client connection; there is no way to switch
 //! verification off.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use http_body_util::Limited;
@@ -101,6 +101,7 @@ pub(crate) fn tls_client_config(
 pub(crate) fn client(
     config: &ProxyConfig,
     metrics: Arc<Metrics>,
+    leg: Arc<RwLock<String>>,
 ) -> Result<UpstreamClient, String> {
     let tls = tls_client_config(&config.upstream_tls, upstream_must_be_post_quantum(config))?;
     let mut http = HttpConnector::new();
@@ -116,6 +117,8 @@ pub(crate) fn client(
         inner: connector,
         metrics,
         policy: config.policy,
+        trust: trust_word(config),
+        leg,
     };
     Ok(Client::builder(TokioExecutor::new())
         .pool_idle_timeout(POOL_IDLE)
@@ -125,9 +128,35 @@ pub(crate) fn client(
 /// Longest a single observation of the upstream leg may take.
 const OBSERVE_LIMIT: Duration = Duration::from_secs(5);
 
-/// Make one real TLS handshake to the upstream and describe what was negotiated.
+/// What one TLS connection to the upstream negotiated.
+pub(crate) struct Observation {
+    /// For example `TLS 1.3, X25519MLKEM768, verified`.
+    pub(crate) text: String,
+    pub(crate) group: Option<Group>,
+    pub(crate) version: TlsVersion,
+}
+
+/// Whether the proxy keeps looking at the upstream between requests.
+///
+/// It does so only for its own application behind an inbound proxy. In outbound
+/// mode the upstream is someone else's service: every connection to it is a real
+/// request's, and an idle sidecar opens none.
+pub(crate) fn rechecks_upstream(config: &ProxyConfig) -> bool {
+    config.mode == Mode::Inbound && config.upstream.scheme == Scheme::Https
+}
+
+/// `verified` or `pinned`: how the upstream's certificate is trusted.
+pub(crate) fn trust_word(config: &ProxyConfig) -> &'static str {
+    if config.upstream_tls.pin.is_some() {
+        "pinned"
+    } else {
+        "verified"
+    }
+}
+
+/// Make one real TLS handshake to the upstream and report what was negotiated.
 /// Returns `None` for a plaintext upstream, or when the handshake does not succeed.
-pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<String> {
+pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<Observation> {
     if config.upstream.scheme != Scheme::Https {
         return None;
     }
@@ -149,14 +178,18 @@ pub(crate) async fn observe_leg(config: &ProxyConfig) -> Option<String> {
     };
     let group = session
         .negotiated_key_exchange_group()
-        .map(|group| Group::from_iana(u16::from(group.name())).name)
-        .unwrap_or_else(|| "unknown key exchange".to_string());
-    let trust = if config.upstream_tls.pin.is_some() {
-        "pinned"
-    } else {
-        "verified"
-    };
-    Some(format!("TLS {version}, {group}, {trust}"))
+        .map(|group| Group::from_iana(u16::from(group.name())));
+    Some(Observation {
+        text: describe(version, group.as_ref(), trust_word(config)),
+        group,
+        version,
+    })
+}
+
+/// One line describing a TLS connection to the upstream.
+pub(crate) fn describe(version: TlsVersion, group: Option<&Group>, trust: &str) -> String {
+    let group = group.map_or("unknown key exchange", |group| group.name.as_str());
+    format!("TLS {version}, {group}, {trust}")
 }
 
 /// What is known about the upstream leg before any connection has been observed.
@@ -165,5 +198,25 @@ pub(crate) fn initial_leg(config: &ProxyConfig) -> String {
         Scheme::Http if config.upstream.is_loopback() => "plaintext on loopback".to_string(),
         Scheme::Http => "plaintext over the network".to_string(),
         Scheme::Https => "TLS, not yet observed".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(text: &str) -> ProxyConfig {
+        ProxyConfig::from_toml(text).unwrap()
+    }
+
+    #[test]
+    fn only_an_inbound_proxy_with_a_tls_upstream_keeps_checking_it() {
+        let inbound_tls = "version = 1\nupstream = \"https://app.internal\"\ndev_cert = true";
+        let inbound_plain = "version = 1\nupstream = \"http://127.0.0.1:3000\"\ndev_cert = true";
+        let outbound = "version = 1\nmode = \"outbound\"\nupstream = \"https://api.example\"";
+        assert!(rechecks_upstream(&config(inbound_tls)));
+        assert!(!rechecks_upstream(&config(inbound_plain)));
+        // An idle sidecar must not keep opening connections to someone else's service.
+        assert!(!rechecks_upstream(&config(outbound)));
     }
 }

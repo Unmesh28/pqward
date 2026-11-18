@@ -187,9 +187,15 @@ async fn handshake(
             group: connection
                 .negotiated_key_exchange_group()
                 .map(|group| Group::from_iana(u16::from(group.name()))),
-            cipher_suite: connection
-                .negotiated_cipher_suite()
-                .map(|suite| format!("{:?}", suite.suite())),
+            // rustls spells TLS 1.3 suites `TLS13_...`; the registered names, which
+            // other tools match on, begin `TLS_`.
+            cipher_suite: connection.negotiated_cipher_suite().map(|suite| {
+                let name = format!("{:?}", suite.suite());
+                match name.strip_prefix("TLS13_") {
+                    Some(rest) => format!("TLS_{rest}"),
+                    None => name,
+                }
+            }),
             leaf_cert_der: connection
                 .peer_certificates()
                 .and_then(|chain| chain.first())

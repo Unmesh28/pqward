@@ -5,8 +5,12 @@
 //! asset; the algorithms it was seen to use become algorithm assets, listed once
 //! however many endpoints share them; a certificate that was seen becomes a
 //! certificate asset. Dependencies link an endpoint to what it uses.
+//!
+//! Algorithm names in an SSH offer come from the scanned server. Nothing is
+//! claimed about a name the scan does not recognise: it is listed, typed
+//! "unknown", with no security category.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use qk_core::{GroupClass, Protection, Protocol, ScanReport, TargetReport};
 use serde_json::{json, Value};
@@ -18,6 +22,7 @@ pub fn cbom(report: &ScanReport, serial: &str, timestamp: &str) -> Value {
     let mut algorithms: BTreeMap<String, Value> = BTreeMap::new();
     let mut assets = Vec::new();
     let mut dependencies = Vec::new();
+    let mut seen_targets = BTreeSet::new();
 
     for target in &report.targets {
         // Nothing was observed about a target that could not be reached.
@@ -25,44 +30,55 @@ pub fn cbom(report: &ScanReport, serial: &str, timestamp: &str) -> Value {
             || target.pq_group.is_some()
             || target.preferred_group.is_some()
             || target.ssh_kex.is_some();
-        if !observed {
+        // A target named twice is one endpoint.
+        if !observed || !seen_targets.insert(target.target.as_str()) {
             continue;
         }
         let name = &target.target;
         let protocol_ref = format!("protocol:{name}");
-        let mut uses: Vec<String> = Vec::new();
-
-        // Key exchange: what a browser-like client got, and what the server can do.
+        // Ordered, and free of repeats however often a server repeats a name.
         let mut key_exchanges: Vec<String> = Vec::new();
-        for group in [&target.preferred_group, &target.pq_group]
-            .into_iter()
-            .flatten()
-        {
-            let reference = format!("algorithm:{}", group.value.name);
-            algorithms
-                .entry(reference.clone())
-                .or_insert_with(|| key_exchange(&group.value.name, group.value.class));
-            if !key_exchanges.contains(&reference) {
-                key_exchanges.push(reference);
+        let mut uses: Vec<String> = Vec::new();
+        let add = |list: &mut Vec<String>, reference: String| {
+            if !list.contains(&reference) {
+                list.push(reference);
+            }
+        };
+
+        match target.protocol {
+            Protocol::Tls => {
+                // What a browser-like client got, and what the server can do.
+                for group in [&target.preferred_group, &target.pq_group]
+                    .into_iter()
+                    .flatten()
+                {
+                    let reference = key_exchange_ref(&group.value.name);
+                    algorithms
+                        .entry(reference.clone())
+                        .or_insert_with(|| tls_group(&group.value.name, group.value.class));
+                    add(&mut key_exchanges, reference);
+                }
+            }
+            Protocol::Ssh => {
+                for offered in target.ssh_kex.iter().flat_map(|kex| &kex.value) {
+                    let reference = key_exchange_ref(offered);
+                    algorithms
+                        .entry(reference.clone())
+                        .or_insert_with(|| ssh_key_exchange(offered));
+                    add(&mut key_exchanges, reference);
+                }
+                for host_key in target.ssh_host_keys.iter().flat_map(|keys| &keys.value) {
+                    let reference = signature_ref(host_key);
+                    algorithms
+                        .entry(reference.clone())
+                        .or_insert_with(|| signature(host_key));
+                    add(&mut uses, reference);
+                }
             }
         }
-        for offered in target.ssh_kex.iter().flat_map(|kex| &kex.value) {
-            let reference = format!("algorithm:{offered}");
-            algorithms
-                .entry(reference.clone())
-                .or_insert_with(|| ssh_key_exchange(offered));
-            if !key_exchanges.contains(&reference) {
-                key_exchanges.push(reference);
-            }
+        for reference in &key_exchanges {
+            add(&mut uses, reference.clone());
         }
-        for host_key in target.ssh_host_keys.iter().flat_map(|keys| &keys.value) {
-            let reference = format!("algorithm:{host_key}");
-            algorithms
-                .entry(reference.clone())
-                .or_insert_with(|| signature(host_key));
-            uses.push(reference);
-        }
-        uses.extend(key_exchanges.iter().cloned());
 
         let mut protocol = json!({
             "type": match target.protocol {
@@ -83,9 +99,8 @@ pub fn cbom(report: &ScanReport, serial: &str, timestamp: &str) -> Value {
         if let Some(certificate) = &target.certificate {
             let certificate_ref = format!("certificate:{name}");
             let key_ref = format!("public-key:{name}");
-            let key_algorithm = format!("algorithm:{}", certificate.value.key_algorithm);
-            let signature_algorithm =
-                format!("algorithm:{}", certificate.value.signature_algorithm);
+            let key_algorithm = signature_ref(&certificate.value.key_algorithm);
+            let signature_algorithm = signature_ref(&certificate.value.signature_algorithm);
             algorithms
                 .entry(key_algorithm.clone())
                 .or_insert_with(|| signature(&certificate.value.key_algorithm));
@@ -119,11 +134,10 @@ pub fn cbom(report: &ScanReport, serial: &str, timestamp: &str) -> Value {
                 },
             }));
             dependencies.push(json!({ "ref": key_ref, "dependsOn": [key_algorithm] }));
-            dependencies.push(json!({
-                "ref": certificate_ref,
-                "dependsOn": [key_ref, signature_algorithm],
-            }));
-            uses.push(certificate_ref);
+            let mut needs = vec![key_ref.clone()];
+            add(&mut needs, signature_algorithm);
+            dependencies.push(json!({ "ref": certificate_ref, "dependsOn": needs }));
+            add(&mut uses, certificate_ref);
         }
 
         assets.push(json!({
@@ -179,6 +193,10 @@ fn properties(target: &TargetReport) -> Vec<Value> {
         ),
         property("quantumkit:evidence", "observed"),
     ];
+    if let Some(note) = &target.note {
+        // The verdict must not travel without its qualifier.
+        properties.push(property("quantumkit:chosen-by", note));
+    }
     if let Some(address) = &target.address {
         properties.push(property("quantumkit:address", address));
     }
@@ -194,10 +212,20 @@ fn properties(target: &TargetReport) -> Vec<Value> {
     properties
 }
 
-fn algorithm(name: &str, properties: Value) -> Value {
+// Key exchanges and signatures get separate references: the same name can turn
+// up as both in what a server sends, and one must not overwrite the other.
+fn key_exchange_ref(name: &str) -> String {
+    format!("algorithm:key-exchange:{name}")
+}
+
+fn signature_ref(name: &str) -> String {
+    format!("algorithm:signature:{name}")
+}
+
+fn algorithm(reference: String, name: &str, properties: Value) -> Value {
     json!({
         "type": "cryptographic-asset",
-        "bom-ref": format!("algorithm:{name}"),
+        "bom-ref": reference,
         "name": name,
         "cryptoProperties": {
             "assetType": "algorithm",
@@ -206,22 +234,18 @@ fn algorithm(name: &str, properties: Value) -> Value {
     })
 }
 
-/// The ML-KEM parameter set in a group name and its NIST security category.
-fn ml_kem(name: &str) -> Option<(&'static str, u8)> {
-    let upper = name.to_ascii_uppercase();
-    if upper.contains("MLKEM1024") {
+/// A TLS key-exchange group. Its name and class come from QuantumKit's own table
+/// of registered groups, never from the server.
+fn tls_group(name: &str, class: GroupClass) -> Value {
+    let ml_kem = if name.ends_with("MLKEM1024") {
         Some(("1024", 5))
-    } else if upper.contains("MLKEM768") {
+    } else if name.ends_with("MLKEM768") {
         Some(("768", 3))
-    } else if upper.contains("MLKEM512") {
+    } else if name.ends_with("MLKEM512") {
         Some(("512", 1))
     } else {
         None
-    }
-}
-
-/// A TLS key-exchange group.
-fn key_exchange(name: &str, class: GroupClass) -> Value {
+    };
     let mut properties = json!({
         "primitive": match class {
             // A classical exchange combined with ML-KEM.
@@ -231,64 +255,82 @@ fn key_exchange(name: &str, class: GroupClass) -> Value {
             GroupClass::Unknown => "unknown",
         },
     });
-    match ml_kem(name) {
-        Some((parameter_set, category)) => {
-            properties["parameterSetIdentifier"] = json!(parameter_set);
+    match (class, ml_kem) {
+        (GroupClass::PostQuantumHybrid | GroupClass::PostQuantumPure, Some((set, category))) => {
+            properties["parameterSetIdentifier"] = json!(set);
             properties["nistQuantumSecurityLevel"] = json!(category);
         }
         // Zero means no post-quantum security category is met.
-        None if class == GroupClass::Classical => {
-            properties["nistQuantumSecurityLevel"] = json!(0);
-        }
-        None => {}
+        (GroupClass::Classical, _) => properties["nistQuantumSecurityLevel"] = json!(0),
+        _ => {}
     }
-    algorithm(name, properties)
+    algorithm(key_exchange_ref(name), name, properties)
 }
 
-/// An SSH key exchange, known only by its name.
+/// An SSH key exchange. The name was sent by the server, so only exact, known
+/// names are described.
 fn ssh_key_exchange(name: &str) -> Value {
-    let properties = if let Some((parameter_set, category)) = ml_kem(name) {
-        json!({
-            "primitive": "combiner",
-            "parameterSetIdentifier": parameter_set,
-            "nistQuantumSecurityLevel": category,
-        })
-    } else if name.starts_with("sntrup761") {
-        // Post-quantum, but not a NIST standard: no category is claimed for it.
-        json!({ "primitive": "combiner", "parameterSetIdentifier": "761" })
-    } else {
-        json!({ "primitive": "key-agree", "nistQuantumSecurityLevel": 0 })
+    let hybrid = |set: &str, category: Option<u8>| {
+        let mut properties = json!({ "primitive": "combiner", "parameterSetIdentifier": set });
+        if let Some(category) = category {
+            properties["nistQuantumSecurityLevel"] = json!(category);
+        }
+        properties
     };
-    algorithm(name, properties)
+    let classical = name == "curve25519-sha256"
+        || name == "curve25519-sha256@libssh.org"
+        || name.starts_with("ecdh-sha2-nistp")
+        || name.starts_with("diffie-hellman-group");
+    let properties = match name {
+        "mlkem768x25519-sha256" | "mlkem768nistp256-sha256" => hybrid("768", Some(3)),
+        "mlkem1024nistp384-sha384" => hybrid("1024", Some(5)),
+        // Post-quantum, but not a NIST standard: no category is claimed for it.
+        "sntrup761x25519-sha512" | "sntrup761x25519-sha512@openssh.com" => hybrid("761", None),
+        _ if classical => json!({ "primitive": "key-agree", "nistQuantumSecurityLevel": 0 }),
+        _ => json!({ "primitive": "unknown" }),
+    };
+    algorithm(key_exchange_ref(name), name, properties)
 }
 
 /// A signature algorithm, as named in a certificate or an SSH host key list.
 fn signature(name: &str) -> Value {
     let mut properties = json!({ "primitive": "signature" });
-    let ml_dsa = name
-        .strip_prefix("ML-DSA-")
-        .and_then(|parameter_set| match parameter_set {
-            "44" => Some(("44", 2)),
-            "65" => Some(("65", 3)),
-            "87" => Some(("87", 5)),
-            _ => None,
-        });
-    match ml_dsa {
-        Some((parameter_set, category)) => {
-            properties["parameterSetIdentifier"] = json!(parameter_set);
-            properties["nistQuantumSecurityLevel"] = json!(category);
-        }
-        None => {
-            properties["nistQuantumSecurityLevel"] = json!(0);
-            if let Some(bits) = name
-                .strip_prefix("RSA ")
-                .filter(|bits| !bits.is_empty() && bits.bytes().all(|b| b.is_ascii_digit()))
-            {
-                properties["parameterSetIdentifier"] = json!(bits);
-            }
+    let ml_dsa = match name {
+        "ML-DSA-44" => Some(("44", 2)),
+        "ML-DSA-65" => Some(("65", 3)),
+        "ML-DSA-87" => Some(("87", 5)),
+        _ => None,
+    };
+    // Classical families QuantumKit recognises, in certificate and SSH spelling.
+    let classical = ["RSA", "ECDSA", "Ed25519", "Ed448"]
+        .iter()
+        .any(|family| name.starts_with(family))
+        || [
+            "ssh-ed25519",
+            "ssh-ed448",
+            "ssh-rsa",
+            "ssh-dss",
+            "rsa-sha2-",
+            "ecdsa-sha2-nistp",
+            "sk-ssh-ed25519",
+            "sk-ecdsa-sha2-nistp",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix));
+    if let Some((set, category)) = ml_dsa {
+        properties["parameterSetIdentifier"] = json!(set);
+        properties["nistQuantumSecurityLevel"] = json!(category);
+    } else if classical {
+        properties["nistQuantumSecurityLevel"] = json!(0);
+        if let Some(bits) = name
+            .strip_prefix("RSA ")
+            .filter(|bits| !bits.is_empty() && bits.bytes().all(|b| b.is_ascii_digit()))
+        {
+            properties["parameterSetIdentifier"] = json!(bits);
         }
     }
-    algorithm(name, properties)
+    // Anything else is listed without a category: unknown is not the same as unsafe.
+    algorithm(signature_ref(name), name, properties)
 }
 
 /// A fresh random serial number, `urn:uuid:` followed by a version 4 UUID.
@@ -396,7 +438,7 @@ mod tests {
             preferred_group: Some(Finding::observed(Group::from_iana(preferred))),
             classical_accepted: Some(true),
             max_tls_version: Some(Finding::observed(TlsVersion::Tls13)),
-            cipher: Some(Finding::observed("TLS13_AES_256_GCM_SHA384".to_string())),
+            cipher: Some(Finding::observed("TLS_AES_256_GCM_SHA384".to_string())),
             impersonation: Impersonation::NotYet,
             certificate: certificate(key, signature),
             ..TargetReport::unknown(name, UnknownReason::Unreachable, None)
@@ -461,20 +503,20 @@ mod tests {
         assert_eq!(properties["version"], "1.3");
         assert_eq!(
             properties["cipherSuites"][0]["name"],
-            "TLS13_AES_256_GCM_SHA384"
+            "TLS_AES_256_GCM_SHA384"
         );
         assert_eq!(
             properties["cipherSuites"][0]["algorithms"][0],
-            "algorithm:X25519MLKEM768"
+            "algorithm:key-exchange:X25519MLKEM768"
         );
 
-        let hybrid = component(&document, "algorithm:X25519MLKEM768");
+        let hybrid = component(&document, "algorithm:key-exchange:X25519MLKEM768");
         let algorithm = &hybrid["cryptoProperties"]["algorithmProperties"];
         assert_eq!(algorithm["primitive"], "combiner");
         assert_eq!(algorithm["parameterSetIdentifier"], "768");
         assert_eq!(algorithm["nistQuantumSecurityLevel"], 3);
 
-        let key = component(&document, "algorithm:ECDSA P-256");
+        let key = component(&document, "algorithm:signature:ECDSA P-256");
         assert_eq!(
             key["cryptoProperties"]["algorithmProperties"]["primitive"],
             "signature"
@@ -489,7 +531,7 @@ mod tests {
         assert_eq!(properties["notValidAfter"], "2027-03-01T00:00:00Z");
         assert_eq!(
             properties["signatureAlgorithmRef"],
-            "algorithm:ECDSA with SHA-384"
+            "algorithm:signature:ECDSA with SHA-384"
         );
         assert_eq!(
             properties["subjectPublicKeyRef"],
@@ -533,7 +575,7 @@ mod tests {
             Some("not_protected")
         );
         assert_eq!(property("quantumkit:evidence").as_deref(), Some("observed"));
-        let classical = component(&document, "algorithm:X25519");
+        let classical = component(&document, "algorithm:key-exchange:X25519");
         assert_eq!(
             classical["cryptoProperties"]["algorithmProperties"]["primitive"],
             "key-agree"
@@ -542,7 +584,7 @@ mod tests {
             classical["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
             0
         );
-        let rsa = component(&document, "algorithm:RSA 2048");
+        let rsa = component(&document, "algorithm:signature:RSA 2048");
         assert_eq!(
             rsa["cryptoProperties"]["algorithmProperties"]["parameterSetIdentifier"],
             "2048"
@@ -590,7 +632,7 @@ mod tests {
         assert_eq!(
             references
                 .iter()
-                .filter(|r| **r == "algorithm:X25519MLKEM768")
+                .filter(|r| **r == "algorithm:key-exchange:X25519MLKEM768")
                 .count(),
             1
         );
@@ -609,7 +651,7 @@ mod tests {
             .find(|dependency| dependency["ref"] == "protocol:a.example:443")
             .unwrap();
         let depends_on = protocol["dependsOn"].as_array().unwrap();
-        assert!(depends_on.contains(&Value::from("algorithm:X25519MLKEM768")));
+        assert!(depends_on.contains(&Value::from("algorithm:key-exchange:X25519MLKEM768")));
         assert!(depends_on.contains(&Value::from("certificate:a.example:443")));
     }
 
@@ -632,12 +674,12 @@ mod tests {
                 ["nistQuantumSecurityLevel"]
                 .clone()
         };
-        assert_eq!(level("algorithm:ML-DSA-65"), 3);
-        assert_eq!(level("algorithm:ML-DSA-87"), 5);
-        assert_eq!(level("algorithm:MLKEM1024"), 5);
+        assert_eq!(level("algorithm:signature:ML-DSA-65"), 3);
+        assert_eq!(level("algorithm:signature:ML-DSA-87"), 5);
+        assert_eq!(level("algorithm:key-exchange:MLKEM1024"), 5);
         assert_eq!(
-            component(&document, "algorithm:MLKEM1024")["cryptoProperties"]["algorithmProperties"]
-                ["primitive"],
+            component(&document, "algorithm:key-exchange:MLKEM1024")["cryptoProperties"]
+                ["algorithmProperties"]["primitive"],
             "kem"
         );
     }
@@ -651,7 +693,7 @@ mod tests {
             protocol["cryptoProperties"]["protocolProperties"]["type"],
             "ssh"
         );
-        let hybrid = component(&document, "algorithm:mlkem768x25519-sha256");
+        let hybrid = component(&document, "algorithm:key-exchange:mlkem768x25519-sha256");
         assert_eq!(
             hybrid["cryptoProperties"]["algorithmProperties"]["primitive"],
             "combiner"
@@ -660,8 +702,8 @@ mod tests {
             hybrid["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
             3
         );
-        component(&document, "algorithm:curve25519-sha256");
-        component(&document, "algorithm:ssh-ed25519");
+        component(&document, "algorithm:key-exchange:curve25519-sha256");
+        component(&document, "algorithm:signature:ssh-ed25519");
     }
 
     #[test]
@@ -711,5 +753,130 @@ mod tests {
         assert!(validator().iter_errors(&document).next().is_some());
         document["serialNumber"] = Value::from(SERIAL);
         assert_valid(&document);
+    }
+
+    fn properties_of<'a>(document: &'a Value, reference: &str) -> &'a Value {
+        &component(document, reference)["cryptoProperties"]["algorithmProperties"]
+    }
+
+    #[test]
+    fn a_target_listed_twice_appears_once() {
+        let twice = vec![
+            tls(
+                "a.example:443",
+                0x11EC,
+                Some(0x11EC),
+                "ECDSA P-256",
+                "ECDSA with SHA-256",
+            ),
+            tls(
+                "a.example:443",
+                0x11EC,
+                Some(0x11EC),
+                "ECDSA P-256",
+                "ECDSA with SHA-256",
+            ),
+        ];
+        let document = cbom(&report(twice), SERIAL, TIME);
+        assert_valid(&document);
+        let protocols = components(&document)
+            .iter()
+            .filter(|component| component["bom-ref"] == "protocol:a.example:443")
+            .count();
+        assert_eq!(protocols, 1);
+    }
+
+    #[test]
+    fn names_a_server_repeats_do_not_break_the_document() {
+        let mut target = ssh();
+        target.ssh_host_keys = Some(Finding::observed(vec![
+            "ssh-ed25519".to_string(),
+            "ssh-ed25519".to_string(),
+        ]));
+        target.ssh_kex = Some(Finding::observed(vec![
+            "mlkem768x25519-sha256".to_string(),
+            "mlkem768x25519-sha256".to_string(),
+        ]));
+        assert_valid(&cbom(&report(vec![target]), SERIAL, TIME));
+    }
+
+    #[test]
+    fn nothing_is_claimed_about_names_the_scan_does_not_recognise() {
+        let mut target = ssh();
+        target.ssh_kex = Some(Finding::observed(vec![
+            "mlkem768x25519-sha256".to_string(),
+            "totally-fake-mlkem1024-name".to_string(),
+            "sntrup761x25519-sha512".to_string(),
+            "curve25519-sha256".to_string(),
+        ]));
+        target.ssh_host_keys = Some(Finding::observed(vec![
+            "ssh-ed25519".to_string(),
+            "ssh-mldsa65@example.org".to_string(),
+        ]));
+        let document = cbom(&report(vec![target]), SERIAL, TIME);
+        assert_valid(&document);
+
+        let fake = properties_of(
+            &document,
+            "algorithm:key-exchange:totally-fake-mlkem1024-name",
+        );
+        assert_eq!(fake["primitive"], "unknown");
+        assert!(fake.get("nistQuantumSecurityLevel").is_none(), "{fake}");
+        assert!(fake.get("parameterSetIdentifier").is_none(), "{fake}");
+
+        // Recognised post-quantum but not a NIST standard: no category is claimed.
+        let sntrup = properties_of(&document, "algorithm:key-exchange:sntrup761x25519-sha512");
+        assert_eq!(sntrup["primitive"], "combiner");
+        assert!(sntrup.get("nistQuantumSecurityLevel").is_none(), "{sntrup}");
+
+        let classical = properties_of(&document, "algorithm:key-exchange:curve25519-sha256");
+        assert_eq!(classical["nistQuantumSecurityLevel"], 0);
+        assert_eq!(
+            properties_of(&document, "algorithm:signature:ssh-ed25519")["nistQuantumSecurityLevel"],
+            0
+        );
+
+        // An unfamiliar host key type is neither called safe nor unsafe.
+        let unknown = properties_of(&document, "algorithm:signature:ssh-mldsa65@example.org");
+        assert!(
+            unknown.get("nistQuantumSecurityLevel").is_none(),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn a_name_used_as_two_kinds_of_algorithm_gets_two_components() {
+        let mut target = ssh();
+        // A server that lists a host key type among its key exchanges.
+        target.ssh_kex = Some(Finding::observed(vec![
+            "mlkem768x25519-sha256".to_string(),
+            "ssh-ed25519".to_string(),
+        ]));
+        let document = cbom(&report(vec![target]), SERIAL, TIME);
+        assert_valid(&document);
+        assert_eq!(
+            properties_of(&document, "algorithm:signature:ssh-ed25519")["primitive"],
+            "signature"
+        );
+        assert_eq!(
+            properties_of(&document, "algorithm:key-exchange:ssh-ed25519")["primitive"],
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn the_note_and_the_qualifier_travel_with_the_endpoint() {
+        let mut target = ssh();
+        target.note =
+            Some("the client; OpenSSH 9.9 and later pick this one by default".to_string());
+        let document = cbom(&report(vec![target]), SERIAL, TIME);
+        assert_valid(&document);
+        let properties = component(&document, "protocol:ssh://git.example.com:22")["properties"]
+            .as_array()
+            .unwrap();
+        assert!(properties
+            .iter()
+            .any(|property| property["name"] == "quantumkit:chosen-by"
+                && property["value"].as_str().unwrap().contains("OpenSSH 9.9")));
     }
 }

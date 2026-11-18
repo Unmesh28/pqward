@@ -222,3 +222,31 @@ async fn shutdown_closes_open_tunnels() {
         .await
         .is_some());
 }
+
+#[tokio::test]
+async fn only_websocket_upgrades_are_tunnelled() {
+    let (pki, upstream) = (pki(), upgrader().await);
+    let proxy = start(config(upstream.addr, &pki)).await.unwrap();
+    let mut stream = tls_connect(proxy.addr, client_tls(&pki, false))
+        .await
+        .unwrap();
+    // An attempt to switch the connection to cleartext HTTP/2.
+    stream
+        .write_all(b"GET /h2c HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAoAAAAAIAAAAA\r\n\r\n")
+        .await
+        .unwrap();
+    let _ = read_head(&mut stream).await;
+
+    let seen = upstream.head.lock().unwrap().clone();
+    assert!(seen.starts_with("get /h2c http/1.1"), "{seen}");
+    for forbidden in ["upgrade:", "http2-settings", "connection: upgrade"] {
+        assert!(
+            !seen.contains(forbidden),
+            "{forbidden} reached the upstream: {seen}"
+        );
+    }
+    assert!(proxy
+        .metrics()
+        .render()
+        .contains("quantumkit_tunnels_active 0\n"));
+}

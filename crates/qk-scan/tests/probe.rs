@@ -69,5 +69,9 @@ async fn host_name_target_connects() {
 #[tokio::test]
 async fn cipher_suite_is_recorded() {
     let c = connected(Spec::default(), Offer::Default).await;
-    assert!(c.cipher_suite.unwrap().starts_with("TLS13_"));
+    let suite = c.cipher_suite.unwrap();
+    assert!(
+        suite.starts_with("TLS_AES_") || suite.starts_with("TLS_CHACHA20_"),
+        "{suite}"
+    );
 }

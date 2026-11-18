@@ -60,7 +60,7 @@ pub enum StartError {
 struct Shared {
     /// `None` in outbound mode, where the listener is plain HTTP.
     tls: Option<RwLock<Arc<ListenerTls>>>,
-    upstream_leg: RwLock<String>,
+    upstream_leg: Arc<RwLock<String>>,
     forwarder: Forwarder,
     metrics: Arc<Metrics>,
     config: ProxyConfig,
@@ -86,7 +86,9 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
         Mode::Outbound => None,
     };
     let metrics = Arc::new(Metrics::default());
-    let client = upstream::client(&config, metrics.clone()).map_err(StartError::Upstream)?;
+    let upstream_leg = Arc::new(RwLock::new(upstream::initial_leg(&config)));
+    let client = upstream::client(&config, metrics.clone(), upstream_leg.clone())
+        .map_err(StartError::Upstream)?;
 
     let bind = |what: &'static str, addr: SocketAddr| async move {
         TcpListener::bind(addr)
@@ -112,7 +114,7 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         tls: tls.map(|tls| RwLock::new(Arc::new(tls))),
-        upstream_leg: RwLock::new(upstream::initial_leg(&config)),
+        upstream_leg,
         forwarder: Forwarder {
             client,
             upstream: config.upstream.clone(),
@@ -154,14 +156,34 @@ pub async fn start(config: ProxyConfig) -> Result<Running, StartError> {
 /// Record what a real handshake to the upstream negotiates. When the handshake
 /// fails, the description goes back to "not yet observed": the proxy must not go
 /// on saying "verified" about an upstream it can no longer verify.
+///
+/// This is a real connection to the upstream, so it is counted and logged like one.
 async fn observe_upstream(shared: &Shared) {
-    let leg = upstream::observe_leg(&shared.config)
-        .await
-        .unwrap_or_else(|| upstream::initial_leg(&shared.config));
+    let leg = match upstream::observe_leg(&shared.config).await {
+        Some(observed) => {
+            shared
+                .metrics
+                .upstream_handshake(observed.group.as_ref(), observed.version);
+            tracing::info!(
+                event = "upstream_connection",
+                purpose = "check",
+                tls = %observed.version,
+                group = observed.group.as_ref().map_or("unknown", |group| group.name.as_str()),
+                post_quantum = observed.group.as_ref().is_some_and(Group::is_post_quantum),
+                policy = %shared.config.policy,
+                "checked the upstream"
+            );
+            observed.text
+        }
+        None => upstream::initial_leg(&shared.config),
+    };
     *write(&shared.upstream_leg) = leg;
 }
 
 async fn refresh_leg(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
+    if !upstream::rechecks_upstream(&shared.config) {
+        return stopped(&mut stop).await;
+    }
     loop {
         tokio::select! {
             () = stopped(&mut stop) => return,

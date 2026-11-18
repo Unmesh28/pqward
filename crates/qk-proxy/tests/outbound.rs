@@ -43,13 +43,14 @@ async fn plain_http_in_goes_out_over_hybrid_tls() {
     let metrics = proxy.metrics().render();
     assert!(
         metrics.contains(
-            "quantumkit_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"} 1\n"
+            "quantumkit_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"} 2\n"
         ),
         "{metrics}"
     );
     assert_eq!(proxy.upstream_leg(), "TLS 1.3, X25519MLKEM768, verified");
+    // The check made at start and the request's own connection are both counted.
     let counts = proxy.metrics().snapshot();
-    assert_eq!((counts.upstream_total, counts.upstream_classical), (1, 0));
+    assert_eq!((counts.upstream_total, counts.upstream_classical), (2, 0));
 }
 
 #[tokio::test]
@@ -112,7 +113,7 @@ async fn prefer_uses_a_classical_upstream_and_counts_it() {
 
     assert!(plain(proxy.addr, REQUEST).await.starts_with("HTTP/1.1 200"));
     let counts = proxy.metrics().snapshot();
-    assert_eq!((counts.upstream_total, counts.upstream_classical), (1, 1));
+    assert_eq!((counts.upstream_total, counts.upstream_classical), (2, 2));
     assert_eq!(proxy.upstream_leg(), "TLS 1.3, X25519, verified");
 }
 
@@ -147,4 +148,39 @@ fn outbound_configuration_is_checked() {
             .mode,
         Mode::Inbound
     );
+}
+
+#[tokio::test]
+async fn a_request_for_another_host_is_refused_not_misdelivered() {
+    let pki = pki();
+    let upstream = Echo::start_tls(&pki, false).await;
+    let proxy = outbound(&upstream, &pki, Policy::Prefer).await;
+
+    // What an application sends when the proxy is set as its HTTP_PROXY.
+    let stray = "GET http://other.example/steal?x=1 HTTP/1.1\r\nHost: other.example\r\nAuthorization: Bearer app-secret\r\nConnection: close\r\n\r\n";
+    let response = plain(proxy.addr, stray).await;
+    assert!(response.starts_with("HTTP/1.1 421"), "{response}");
+    assert!(response.contains("HTTP_PROXY"), "{response}");
+    assert_eq!(
+        upstream.requests.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    // The same form naming the configured service is forwarded.
+    let own = format!(
+        "GET http://127.0.0.1:{}/v1/ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        upstream.addr.port()
+    );
+    let response = plain(proxy.addr, &own).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("GET /v1/ok\n"), "{response}");
+}
+
+#[tokio::test]
+async fn the_check_made_at_start_is_counted_like_any_upstream_connection() {
+    let pki = pki();
+    let upstream = Echo::start_tls(&pki, false).await;
+    let proxy = outbound(&upstream, &pki, Policy::Prefer).await;
+    assert_eq!(proxy.upstream_leg(), "TLS 1.3, X25519MLKEM768, verified");
+    assert_eq!(proxy.metrics().snapshot().upstream_total, 1);
 }

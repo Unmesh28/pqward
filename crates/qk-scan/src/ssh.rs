@@ -41,6 +41,8 @@ const MAX_PREAMBLE_LINES: usize = 20;
 const MAX_LINE_BYTES: u64 = 255;
 /// Far above any real KEXINIT, far below anything worth allocating for.
 const MAX_PACKET_BYTES: usize = 256 * 1024;
+/// More names than any real server sends. Beyond this the list is not believed.
+const MAX_NAMES: usize = 256;
 const SSH_MSG_KEXINIT: u8 = 20;
 const NOT_SSH: &str = "No SSH service answered on this port";
 
@@ -158,13 +160,41 @@ fn name_list(bytes: &[u8]) -> Option<(Vec<String>, &[u8])> {
     let list = bytes.get(4..4usize.checked_add(length)?)?;
     let rest = bytes.get(4 + length..)?;
     let text = std::str::from_utf8(list).ok()?;
-    let names = text
-        .split(',')
-        .filter(|name| !name.is_empty() && name.len() <= 64)
-        .filter(|name| name.bytes().all(|b| b.is_ascii_graphic()))
-        .map(str::to_string)
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for name in text.split(',') {
+        let usable =
+            !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_graphic());
+        // A name the server repeats is still one name.
+        if usable && !names.iter().any(|seen| seen == name) {
+            if names.len() == MAX_NAMES {
+                return None;
+            }
+            names.push(name.to_string());
+        }
+    }
     Some((names, rest))
+}
+
+/// Which clients end up with a post-quantum key exchange, given what is offered.
+/// In SSH the client's order of preference decides, so "offered" is not "used".
+fn who_gets_it(offered: &[String]) -> Option<&'static str> {
+    let offers = |prefix: &str| offered.iter().any(|name| name.starts_with(prefix));
+    if offers("sntrup761x25519-sha512") {
+        // In OpenSSH's default list since 9.0, ahead of every classical exchange.
+        Some("the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default")
+    } else if offers("mlkem768x25519-sha256") {
+        // Added in OpenSSH 9.9.
+        Some("the client; OpenSSH 9.9 and later pick this one by default, OpenSSH 9.0 to 9.8 get a classical one")
+    } else if offered
+        .iter()
+        .any(|name| POST_QUANTUM_KEX.contains(&name.as_str()))
+    {
+        Some(
+            "the client; no OpenSSH release supports these, so OpenSSH clients get a classical one",
+        )
+    } else {
+        None
+    }
 }
 
 /// Turn what was read into a report.
@@ -212,6 +242,7 @@ pub(crate) fn assess(target: &Target, outcome: Outcome) -> TargetReport {
             })
         }),
         classical_accepted: Some(classical_offered),
+        note: who_gets_it(&kex).map(str::to_string),
         // No post-quantum host key type is standardized, so every server is here.
         impersonation: Impersonation::NotYet,
         server_software: offer.software.map(Finding::inferred),
@@ -255,6 +286,18 @@ mod tests {
     fn names_with_control_characters_are_dropped() {
         let (names, _) = name_list(b"\x00\x00\x00\x0ba,b\x1b[31m,c d").unwrap();
         assert_eq!(names, ["a"]);
+    }
+
+    #[test]
+    fn repeated_names_count_once_and_too_many_names_is_not_a_list() {
+        let (names, _) = name_list(b"\x00\x00\x00\x05a,a,b").unwrap();
+        assert_eq!(names, ["a", "b"]);
+
+        let many: Vec<String> = (0..=MAX_NAMES).map(|index| format!("k{index}")).collect();
+        let joined = many.join(",");
+        let mut bytes = u32::try_from(joined.len()).unwrap().to_be_bytes().to_vec();
+        bytes.extend_from_slice(joined.as_bytes());
+        assert!(name_list(&bytes).is_none());
     }
 
     #[test]

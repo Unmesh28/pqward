@@ -195,11 +195,9 @@ fn render_ssh(out: &mut String, target: &TargetReport) {
                 "YES",
                 &format!("post-quantum key exchange offered: {name} (observed)"),
             );
-            plain_line(
-                out,
-                "Chosen by",
-                "the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default",
-            );
+            if let Some(note) = &target.note {
+                plain_line(out, "Chosen by", note);
+            }
             if target.classical_accepted == Some(true) {
                 plain_line(
                     out,
@@ -237,7 +235,7 @@ fn render_ssh(out: &mut String, target: &TargetReport) {
             "Future-impersonation safety",
             "NOT YET",
             &format!(
-                "host keys are classical: {} (observed)",
+                "host keys offered: {} (observed)",
                 host_keys.value.join(", ")
             ),
         );
@@ -571,7 +569,7 @@ Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
     #[test]
     fn aes_128_is_mentioned_as_information_only() {
         let aes128 = TargetReport {
-            cipher: Some(Finding::observed("TLS13_AES_128_GCM_SHA256".to_string())),
+            cipher: Some(Finding::observed("TLS_AES_128_GCM_SHA256".to_string())),
             ..protected()
         };
         let out = render(&report_with(vec![aes128]));
@@ -581,7 +579,7 @@ Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
         assert!(out.ends_with("1 protected, 0 not protected, 0 could not be assessed\n"));
 
         let aes256 = TargetReport {
-            cipher: Some(Finding::observed("TLS13_AES_256_GCM_SHA384".to_string())),
+            cipher: Some(Finding::observed("TLS_AES_256_GCM_SHA384".to_string())),
             ..protected()
         };
         assert!(!render(&report_with(vec![aes256])).contains("Symmetric cipher"));
@@ -609,6 +607,10 @@ Scanned 1 target: 0 protected, 1 not protected, 0 could not be assessed
                 })
             }),
             classical_accepted: Some(true),
+            note: post_quantum.as_ref().map(|_| {
+                "the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default"
+                    .to_string()
+            }),
             impersonation: Impersonation::NotYet,
             server_software: Some(Finding::inferred("OpenSSH_10.0".to_string())),
             ssh_kex: Some(Finding::observed(names)),
@@ -636,7 +638,7 @@ ssh://git.example.com:22
   Recorded-traffic protection   YES       post-quantum key exchange offered: mlkem768x25519-sha256 (observed)
   Chosen by                     the client; OpenSSH 9.0 and later pick a post-quantum key exchange by default
   Older clients                 still get classical key exchange (observed)
-  Future-impersonation safety   NOT YET   host keys are classical: ssh-ed25519, rsa-sha2-512 (observed)
+  Future-impersonation safety   NOT YET   host keys offered: ssh-ed25519, rsa-sha2-512 (observed)
                                           Nothing to do: no post-quantum host key type is standardized yet.
   Server software               OpenSSH_10.0 (inferred from the SSH banner)
 
@@ -676,5 +678,18 @@ Scanned 1 target: 1 protected, 0 not protected, 0 could not be assessed
             "{out}"
         );
         assert!(!out.contains("certificate"), "{out}");
+    }
+
+    #[test]
+    fn the_chosen_by_line_is_whatever_the_scan_concluded() {
+        let report = TargetReport {
+            note: Some("the client; no OpenSSH release supports these, so OpenSSH clients get a classical one".to_string()),
+            ..ssh(&["mlkem768nistp256-sha256", "curve25519-sha256"])
+        };
+        let out = render(&report_with(vec![report]));
+        assert!(out.contains(
+            "  Chosen by                     the client; no OpenSSH release supports these, so OpenSSH clients get a classical one\n"
+        ), "{out}");
+        assert!(!out.contains("OpenSSH 9.0 and later"), "{out}");
     }
 }
