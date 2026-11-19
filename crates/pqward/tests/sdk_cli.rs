@@ -29,7 +29,12 @@ fn run(args: &[&str], stdin: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // The program may refuse and exit before it reads its input.
+    match child.stdin.take().unwrap().write_all(stdin) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("could not write to the program: {error}"),
+    }
     child.wait_with_output().unwrap()
 }
 

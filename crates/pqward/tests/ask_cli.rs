@@ -69,12 +69,13 @@ fn ask(args: &[&str], typed: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(typed.as_bytes())
-        .unwrap();
+    // The program may refuse the request and exit before it reads its input.
+    // That is what several tests are about, and not a failure of the helper.
+    match child.stdin.take().unwrap().write_all(typed.as_bytes()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("could not write to the program: {error}"),
+    }
     child.wait_with_output().unwrap()
 }
 

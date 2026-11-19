@@ -99,9 +99,29 @@ async fn an_upstream_that_keeps_flapping_never_takes_the_proxy_down() {
         .unwrap();
     assert_eq!(reply.status, 200);
     assert!(reply.text().ends_with("still here"));
-    assert!(proxy
-        .metrics()
-        .render()
-        .contains("pqward_upstream_errors_total{kind=\"connect\"} 30\n"));
+    // Thirty requests were made while the upstream was down, and each one is
+    // counted. Most find nothing listening ("connect"). A request can also go
+    // out on a connection the proxy still held open, just as the upstream
+    // closes it ("other"); which of the two a request meets is a matter of
+    // timing, and both got a 502 above. Nothing else may be counted: no
+    // timeout, and nothing about TLS.
+    let metrics = proxy.metrics().render();
+    let errors: Vec<(&str, u64)> = metrics
+        .lines()
+        .filter_map(|line| line.strip_prefix("pqward_upstream_errors_total{kind=\""))
+        .filter_map(|rest| rest.split_once("\"} "))
+        .map(|(kind, count)| (kind, count.parse().unwrap()))
+        .collect();
+    assert_eq!(
+        errors.iter().map(|(_, count)| count).sum::<u64>(),
+        30,
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .all(|(kind, _)| matches!(*kind, "connect" | "other")),
+        "{errors:?}"
+    );
     proxy.shutdown().await;
 }
