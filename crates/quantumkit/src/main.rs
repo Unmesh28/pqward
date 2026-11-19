@@ -1,5 +1,6 @@
 //! `quantumkit`: see, fix and prove post-quantum protection.
 
+mod ask_cmd;
 mod cbom;
 mod cbom_cmd;
 mod doctor;
@@ -74,6 +75,16 @@ enum Command {
     /// Check a signature made by `sign`. Exit 0 if valid, 1 if not.
     Verify(sdk_cmd::VerifyArgs),
 
+    /// Say what you want in your own words, and be shown the command for it (optional helper).
+    ///
+    /// For people who do not know the commands. Your sentence is handed to a
+    /// small language-model program that you have installed and named; it
+    /// suggests one QuantumKit command; you are shown that exact command and
+    /// asked before it runs. The model never decides whether anything is
+    /// protected: that answer comes from the command, as if you had typed it.
+    /// QuantumKit contains no model, and nothing else needs this.
+    Ask(ask_cmd::AskArgs),
+
     /// Work with cryptographic inventories (CycloneDX CBOMs).
     Cbom {
         #[command(subcommand)]
@@ -139,7 +150,33 @@ async fn main() -> ExitCode {
             };
         }
     };
-    match cli.command {
+    // `ask` turns into the command it suggests, which then runs exactly as a
+    // typed one does: parsed by the same parser, run by the same code below.
+    let command = match cli.command {
+        Command::Ask(args) => {
+            let suggested = match ask_cmd::resolve(args) {
+                Ok(suggested) => suggested,
+                Err(code) => return code,
+            };
+            let line = std::iter::once(std::ffi::OsString::from("quantumkit")).chain(suggested);
+            match Cli::try_parse_from(line) {
+                Ok(Cli {
+                    command: Command::Ask(_),
+                })
+                | Err(_) => {
+                    eprintln!(
+                        "quantumkit: the suggested command could not be used. Nothing was run"
+                    );
+                    return ExitCode::from(EXIT_USAGE);
+                }
+                Ok(cli) => cli.command,
+            }
+        }
+        typed => typed,
+    };
+    match command {
+        // Replaced by the command it suggested, above.
+        Command::Ask(_) => ExitCode::from(EXIT_USAGE),
         Command::Scan(args) => scan(args).await,
         Command::Proxy(flags) => proxy_cmd::proxy(flags).await,
         Command::Doctor(flags) => doctor::doctor(flags).await,

@@ -1949,6 +1949,7 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "jsonschema",
+ "qk-ask",
  "qk-core",
  "qk-proxy",
  "qk-scan",
