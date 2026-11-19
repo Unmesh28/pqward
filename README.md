@@ -421,7 +421,7 @@ pqward collects nothing. It has no telemetry, no account, no update check and no
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Why the tool is built the way it is, and what it deliberately leaves out, is in the [design document](docs/design.md).
 
 ## Licence
 
