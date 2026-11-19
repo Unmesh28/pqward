@@ -1,8 +1,8 @@
 # pqward design
 
 Date: 2026-11-18
-Status: proposed, awaiting approval
-Supersedes: the "pqward PQC Technical Plan" blueprint (Rust core + Go CLI, gateway-first)
+Status: built through version 0.5 (section 6 lists what each version added). Not yet independently reviewed.
+Supersedes: an earlier blueprint (Rust core + Go CLI, gateway-first)
 
 ## 1. Intent
 
