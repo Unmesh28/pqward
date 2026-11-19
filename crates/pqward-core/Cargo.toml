@@ -1,0 +1,13 @@
+[package]
+name = "pqward-core"
+description = "Report and classification types shared by pqward components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

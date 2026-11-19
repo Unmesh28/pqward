@@ -4,15 +4,15 @@ A cryptographic inventory (a CBOM) lists where cryptography is used and which al
 
 | | Sees | Misses |
 |---|---|---|
-| `quantumkit scan --cbom` | What your servers actually negotiate on the network: key exchange, cipher, certificate. | Anything that is not a TLS or SSH endpoint: hashing, stored data, keys in code. |
+| `pqward scan --cbom` | What your servers actually negotiate on the network: key exchange, cipher, certificate. | Anything that is not a TLS or SSH endpoint: hashing, stored data, keys in code. |
 | A source-code scanner, such as [CBOMkit](https://github.com/cbomkit/cbomkit) | What your code calls: `MessageDigest.getInstance("SHA-256")`, key generation, signatures, with the file and line. | What a server negotiates in practice, and anything in front of your code, such as a load balancer. |
 
-Both write CycloneDX 1.6. `quantumkit cbom merge` puts them in one file:
+Both write CycloneDX 1.6. `pqward cbom merge` puts them in one file:
 
 ```sh
-quantumkit scan --cbom --file hosts.txt > network.cdx.json
+pqward scan --cbom --file hosts.txt > network.cdx.json
 # source.cdx.json: made by CBOMkit from your repository
-quantumkit cbom merge network.cdx.json source.cdx.json --out inventory.cdx.json
+pqward cbom merge network.cdx.json source.cdx.json --out inventory.cdx.json
 ```
 
 It takes two or more files, of at most 64 MiB each.
@@ -23,8 +23,8 @@ It takes two or more files, of at most 64 MiB each.
 - An entry that appears in several inputs with the same reference (`bom-ref`) and the same content is listed once. Two `scan --cbom` runs that both saw X25519MLKEM768 give one entry for it.
 - Dependencies are joined: if two inputs say what the same entry depends on, the output has both lists as one.
 - The thing each input describes (`metadata.component`) becomes an ordinary entry, because the merged inventory describes several things.
-- The output is a new document with its own serial number. It records what it was made from: a link to each input's serial number, and a `quantumkit:merged-from` property with the input's file name, date and the properties its own metadata carried. CBOMkit puts the repository and commit there, so they are not lost.
-- The tools that made the inputs are listed next to QuantumKit.
+- The output is a new document with its own serial number. It records what it was made from: a link to each input's serial number, and a `pqward:merged-from` property with the input's file name, date and the properties its own metadata carried. CBOMkit puts the repository and commit there, so they are not lost.
+- The tools that made the inputs are listed next to pqward.
 
 ## What it does not do
 
@@ -36,4 +36,4 @@ It takes two or more files, of at most 64 MiB each.
 
 ## How this was tested
 
-Against the official CycloneDX 1.6 schema, and against a real inventory made by CBOMkit from the Apache Kafka source code (one of CBOMkit's published examples). CBOMkit itself was not run as part of QuantumKit's tests, and other source-code scanners were not tried.
+Against the official CycloneDX 1.6 schema, and against a real inventory made by CBOMkit from the Apache Kafka source code (one of CBOMkit's published examples). CBOMkit itself was not run as part of pqward's tests, and other source-code scanners were not tried.

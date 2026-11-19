@@ -1,7 +1,7 @@
-# Fuzz targets for every parser that reads bytes QuantumKit does not control.
+# Fuzz targets for every parser that reads bytes pqward does not control.
 # Run one with: cargo +nightly fuzz run <target> -- -max_total_time=60
 [package]
-name = "quantumkit-fuzz"
+name = "pqward-fuzz"
 version = "0.0.0"
 edition = "2021"
 publish = false
@@ -11,11 +11,11 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-qk-ask = { path = "../crates/qk-ask" }
-qk-core = { path = "../crates/qk-core" }
-qk-proxy = { path = "../crates/qk-proxy" }
-qk-scan = { path = "../crates/qk-scan" }
-qk-seal = { path = "../crates/qk-seal" }
+pqward-ask = { path = "../crates/pqward-ask" }
+pqward-core = { path = "../crates/pqward-core" }
+pqward-proxy = { path = "../crates/pqward-proxy" }
+pqward-scan = { path = "../crates/pqward-scan" }
+pqward-seal = { path = "../crates/pqward-seal" }
 
 # Not part of the main workspace: fuzzing needs a nightly toolchain.
 [workspace]

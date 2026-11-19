@@ -1,0 +1,97 @@
+# pqward proxy.
+#
+# Three values are needed for a first install:
+#   image.repository   where you pushed the image (pqward does not publish one)
+#   upstream           the application to forward to
+#   tls.secretName     a kubernetes.io/tls Secret with the certificate clients see
+
+image:
+  # Build deploy/docker/Dockerfile and push it to your registry.
+  repository: ""
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# inbound:  clients connect to the proxy over TLS; it forwards to `upstream`.
+# outbound: an application reaches a remote https:// service through the proxy,
+#           which must run next to it in the same pod. In this mode the chart
+#           renders only the configuration, and prints the container to add to
+#           your application's pod: a chart cannot change another workload.
+mode: inbound
+
+# prefer:  post-quantum key exchange first; older clients are served and counted.
+# require: clients without post-quantum key exchange are turned away.
+policy: prefer
+
+# Where requests go. Inbound: your application, for example
+# http://my-app.default.svc.cluster.local:8080. Outbound: the remote service,
+# for example https://api.partner.example.
+upstream: ""
+
+tls:
+  # Inbound: a kubernetes.io/tls Secret (tls.crt, tls.key) for the listener.
+  secretName: ""
+
+# A self-signed certificate made at start, instead of tls.secretName. Clients
+# cannot verify it. For a trial only.
+devCert: false
+
+# Inbound: accept only clients that present a certificate issued by this
+# authority, such as the ca.pem made by `pqward pki init`.
+clientCa:
+  secretName: ""
+  key: ca.pem
+
+# How an https:// upstream is trusted, and what the proxy presents to it.
+upstreamTls:
+  # A private authority to trust instead of the public ones.
+  caSecretName: ""
+  caKey: ca.pem
+  # Or trust exactly one public key: sha256:<64 hex>. Not together with a CA.
+  pin: ""
+  # A kubernetes.io/tls Secret (tls.crt, tls.key) to present to an upstream that
+  # asks clients for a certificate.
+  clientCertSecretName: ""
+
+# Entries for the [limits] section of the configuration, for example
+#   max_connections: 5000
+#   idle_timeout_secs: 30
+limits: {}
+
+replicaCount: 2
+
+service:
+  type: ClusterIP
+  port: 443
+  annotations: {}
+
+metrics:
+  # false: health and metrics stay on loopback inside the container. Probes
+  #        still work, because they ask the proxy itself.
+  # true:  the admin port listens on the pod's address so Prometheus can scrape
+  #        it. It has no authentication: restrict it with a NetworkPolicy.
+  expose: false
+  port: 9090
+
+podDisruptionBudget:
+  # Applies when replicaCount is more than 1.
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# Give connections this long to finish when a pod stops. Keep it above
+# limits.shutdown_grace_secs (30 by default).
+terminationGracePeriodSeconds: 45
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

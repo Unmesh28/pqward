@@ -1,0 +1,10 @@
+{{- include "pqward.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pqward.fullname" . }}
+  labels:
+    {{- include "pqward.labels" . | nindent 4 }}
+data:
+  proxy.toml: |
+    {{- include "pqward.config" . | nindent 4 }}

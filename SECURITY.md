@@ -1,6 +1,6 @@
 # Security policy
 
-QuantumKit is a security tool. A flaw in it can give someone false assurance, so reports are taken seriously and handled privately until a fix is available.
+pqward is a security tool. A flaw in it can give someone false assurance, so reports are taken seriously and handled privately until a fix is available.
 
 ## Reporting a vulnerability
 
@@ -10,7 +10,7 @@ Report it through GitHub's private vulnerability reporting: on this repository, 
 
 Include what you can of the following:
 
-- the QuantumKit version (`quantumkit --version`) and how it was installed;
+- the pqward version (`pqward --version`) and how it was installed;
 - what you did, what you expected and what happened;
 - for a wrong scan result, the output with `--json`;
 - for the proxy, the configuration with any secrets removed.
@@ -35,6 +35,6 @@ These are treated as vulnerabilities:
 
 Only the most recent release receives security fixes.
 
-## What QuantumKit relies on
+## What pqward relies on
 
-QuantumKit does not implement cryptography. It uses rustls and AWS-LC through aws-lc-rs. A flaw in those belongs with their maintainers; a flaw in how QuantumKit uses them belongs here.
+pqward does not implement cryptography. It uses rustls and AWS-LC through aws-lc-rs. A flaw in those belongs with their maintainers; a flaw in how pqward uses them belongs here.

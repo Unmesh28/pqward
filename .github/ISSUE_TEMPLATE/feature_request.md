@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Something QuantumKit should do
+about: Something pqward should do
 labels: enhancement
 ---
 

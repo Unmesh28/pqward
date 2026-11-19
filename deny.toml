@@ -20,7 +20,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     # aws-lc-rs is the cryptographic backend. The one exception is HPKE, which it
-    # does not offer: hpke-rs on libcrux, allowed only as a dependency of qk-seal.
+    # does not offer: hpke-rs on libcrux, allowed only as a dependency of pqward-seal.
     { crate = "ring", reason = "aws-lc-rs is the cryptographic backend" },
     { crate = "ml-kem", reason = "unaudited; ML-KEM comes from aws-lc-rs or, for HPKE, libcrux" },
     { crate = "ml-dsa", reason = "unaudited; ML-DSA comes from aws-lc-rs" },
@@ -28,8 +28,8 @@ deny = [
     { crate = "oqs-sys", reason = "liboqs is not for production use" },
     { crate = "openssl", reason = "aws-lc-rs is the cryptographic backend" },
     { crate = "openssl-sys", reason = "aws-lc-rs is the cryptographic backend" },
-    { crate = "hpke-rs", wrappers = ["qk-seal"], reason = "the second backend is confined to qk-seal" },
-    { crate = "hpke-rs-libcrux", wrappers = ["qk-seal", "hpke-rs"], reason = "the second backend is confined to qk-seal" },
+    { crate = "hpke-rs", wrappers = ["pqward-seal"], reason = "the second backend is confined to pqward-seal" },
+    { crate = "hpke-rs-libcrux", wrappers = ["pqward-seal", "hpke-rs"], reason = "the second backend is confined to pqward-seal" },
 ]
 
 [licenses]

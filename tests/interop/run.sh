@@ -7,12 +7,12 @@ cd "$here"
 
 ./gen-certs.sh
 
-# A private post-quantum authority and certificates, made by QuantumKit itself,
+# A private post-quantum authority and certificates, made by pqward itself,
 # for the two proxies that prove who they are to each other and for an OpenSSL
 # client. Made fresh each run: `pki` never overwrites.
 rm -rf certs/pki
 pki() {
-  (cd "$here/../.." && cargo run -q --locked -p quantumkit -- pki "$@") >/dev/null
+  (cd "$here/../.." && cargo run -q --locked -p pqward -- pki "$@") >/dev/null
 }
 pki init --dir "$here/certs/pki"
 pki issue --dir "$here/certs/pki" --out "$here/certs/pki/server" \
@@ -22,7 +22,7 @@ pki issue --dir "$here/certs/pki" --out "$here/certs/pki/openssl" --name openssl
 # The peers run as different users inside their containers. These keys protect nothing.
 chmod 644 certs/pki/*.key
 
-# The Go peer's public-key pin, computed by OpenSSL rather than by QuantumKit, so
+# The Go peer's public-key pin, computed by OpenSSL rather than by pqward, so
 # the proxy's pinning is checked against an independent implementation.
 UPSTREAM_PIN="sha256:$(openssl x509 -in certs/cert.pem -pubkey -noout \
   | openssl pkey -pubin -outform DER \
@@ -49,7 +49,7 @@ for port in 9441 9442 9443 9444 9445 9446 9447 9450 9451 9452 9453 9422 9423; do
   done
 done
 
-(cd "$here/../.." && cargo test -p qk-scan --test interop -- --ignored)
+(cd "$here/../.." && cargo test -p pqward-scan --test interop -- --ignored)
 
 # Independent clients, run inside the compose network from the OpenSSL image.
 client() {
@@ -95,9 +95,9 @@ check_app() {
 check_app "an application reaches Caddy through the outbound proxy" \
   'test "$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 http://127.0.0.1:8080/)" = 200'
 check_app "the outbound connection used the hybrid key exchange" \
-  'curl -s --max-time 10 http://127.0.0.1:9090/metrics | grep -q "quantumkit_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"}"'
+  'curl -s --max-time 10 http://127.0.0.1:9090/metrics | grep -q "pqward_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"}"'
 
-# Certificates on both sides, from `quantumkit pki`. OpenSSL is the independent
+# Certificates on both sides, from `pqward pki`. OpenSSL is the independent
 # implementation: it must accept the ML-DSA server certificate, and the proxy
 # must accept OpenSSL's ML-DSA client certificate and nothing less.
 pki_client="--cacert /certs/pki/ca.pem --cert /certs/pki/openssl.pem --key /certs/pki/openssl.key"
@@ -113,9 +113,9 @@ check "a client without a certificate is refused" \
 check "a client with a certificate from another authority is refused" \
   '! curl -s --max-time 10 --cacert /certs/pki/ca.pem --cert /certs/cert.pem --key /certs/key.pem https://proxy-mtls:8443/'
 check "the proxy counted the clients it turned away for their certificate" \
-  'curl -s --max-time 10 http://proxy-mtls:9090/metrics | grep -q "quantumkit_handshake_failures_total{reason=\"client_cert\"}"'
+  'curl -s --max-time 10 http://proxy-mtls:9090/metrics | grep -q "pqward_handshake_failures_total{reason=\"client_cert\"}"'
 
-# Two packaged QuantumKit containers: an application reaches the Go peer through
+# Two packaged pqward containers: an application reaches the Go peer through
 # an outbound proxy and an inbound one, each presenting a certificate to the other.
 mtls_app() {
   if docker compose exec -T mtls-app sh -c "$2"; then
@@ -126,10 +126,10 @@ mtls_app() {
     exit 1
   fi
 }
-mtls_app "an application reaches the Go peer through two QuantumKit proxies with certificates on both sides" \
+mtls_app "an application reaches the Go peer through two pqward proxies with certificates on both sides" \
   'curl -s --max-time 10 http://127.0.0.1:8080/ | grep -q ok'
 mtls_app "the connection between the two proxies used the hybrid key exchange" \
-  'curl -s --max-time 10 http://127.0.0.1:9090/metrics | grep -q "quantumkit_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"}"'
+  'curl -s --max-time 10 http://127.0.0.1:9090/metrics | grep -q "pqward_upstream_handshakes_total{group=\"X25519MLKEM768\",tls=\"1.3\",post_quantum=\"true\"}"'
 if docker compose logs proxy-mtls | grep '"event":"connection"' | grep -q '"client_cert":"CN=interop-sidecar"'; then
   echo "ok: the inbound proxy logged the outbound one by its certificate"
 else

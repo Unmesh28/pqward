@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use qk_ask::{suggestion, Refusal};
+use pqward_ask::{suggestion, Refusal};
 
 // The reply comes from a language model, which may say anything. Whatever it
 // says: no panic; a suggestion that is accepted is for one of the commands the

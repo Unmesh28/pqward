@@ -1736,6 +1736,131 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
+name = "pqward"
+version = "0.5.0"
+dependencies = [
+ "assert_cmd",
+ "aws-lc-rs",
+ "clap",
+ "jsonschema",
+ "pqward-ask",
+ "pqward-core",
+ "pqward-proxy",
+ "pqward-scan",
+ "pqward-seal",
+ "pqward-testpeer",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "pqward-ask"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "pqward-core"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pqward-node"
+version = "0.5.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "pqward-seal",
+]
+
+[[package]]
+name = "pqward-proxy"
+version = "0.5.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "pqward-core",
+ "pqward-scan",
+ "pqward-testpeer",
+ "rcgen",
+ "rustls",
+ "serde",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tower-service",
+ "tracing",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
+name = "pqward-python"
+version = "0.5.0"
+dependencies = [
+ "pqward-seal",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "pqward-scan"
+version = "0.5.0"
+dependencies = [
+ "idna",
+ "pqward-core",
+ "pqward-testpeer",
+ "rustls",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
+name = "pqward-seal"
+version = "0.5.0"
+dependencies = [
+ "aws-lc-rs",
+ "hpke-rs",
+ "hpke-rs-crypto",
+ "hpke-rs-libcrux",
+ "serde_json",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "pqward-testpeer"
+version = "0.5.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "predicates"
 version = "3.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1858,131 +1983,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "qk-ask"
-version = "0.5.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "qk-core"
-version = "0.5.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "qk-proxy"
-version = "0.5.0"
-dependencies = [
- "aws-lc-rs",
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "qk-core",
- "qk-scan",
- "qk-testpeer",
- "rcgen",
- "rustls",
- "serde",
- "thiserror",
- "time",
- "tokio",
- "tokio-rustls",
- "toml",
- "tower-service",
- "tracing",
- "webpki-roots",
- "x509-parser",
-]
-
-[[package]]
-name = "qk-scan"
-version = "0.5.0"
-dependencies = [
- "idna",
- "qk-core",
- "qk-testpeer",
- "rustls",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
- "x509-parser",
-]
-
-[[package]]
-name = "qk-seal"
-version = "0.5.0"
-dependencies = [
- "aws-lc-rs",
- "hpke-rs",
- "hpke-rs-crypto",
- "hpke-rs-libcrux",
- "serde_json",
- "thiserror",
- "zeroize",
-]
-
-[[package]]
-name = "qk-testpeer"
-version = "0.5.0"
-dependencies = [
- "rcgen",
- "rustls",
- "tokio",
- "tokio-rustls",
-]
-
-[[package]]
-name = "quantumkit"
-version = "0.5.0"
-dependencies = [
- "assert_cmd",
- "aws-lc-rs",
- "clap",
- "jsonschema",
- "qk-ask",
- "qk-core",
- "qk-proxy",
- "qk-scan",
- "qk-seal",
- "qk-testpeer",
- "rcgen",
- "rustls",
- "serde_json",
- "time",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
-name = "quantumkit-node"
-version = "0.5.0"
-dependencies = [
- "napi",
- "napi-build",
- "napi-derive",
- "qk-seal",
-]
-
-[[package]]
-name = "quantumkit-python"
-version = "0.5.0"
-dependencies = [
- "pyo3",
- "pyo3-build-config",
- "qk-seal",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use qk_core::{merge_inventories, parse_inventory};
+use pqward_core::{merge_inventories, parse_inventory};
 
 const SERIAL: &str = "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79";
 const TIME: &str = "2026-11-18T12:00:00Z";

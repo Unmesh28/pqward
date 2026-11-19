@@ -1,4 +1,4 @@
-/** QuantumKit for Node.js (preview). */
+/** pqward for Node.js (preview). */
 
 export interface KeyPair {
   publicKey: Buffer;

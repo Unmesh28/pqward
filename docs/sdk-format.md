@@ -1,6 +1,6 @@
-# QuantumKit SDK formats (preview 1)
+# pqward SDK formats (preview 1)
 
-This describes the bytes that `seal`, `open`, `sign` and `verify` read and write, in enough detail for an independent implementation. The Rust crate `qk-seal` is the reference; the command line and the Node.js and Python packages are wrappers around it.
+This describes the bytes that `seal`, `open`, `sign` and `verify` read and write, in enough detail for an independent implementation. The Rust crate `pqward-seal` is the reference; the command line and the Node.js and Python packages are wrappers around it.
 
 ## Status
 
@@ -8,7 +8,7 @@ This describes the bytes that `seal`, `open`, `sign` and `verify` read and write
 
 `seal` and `open` use HPKE (RFC 9180) with a key encapsulation mechanism defined in draft-ietf-hpke-pq, a working-group draft that is not yet an RFC. This format is therefore a preview. Every item carries a version byte. If the standard changes before it is published, a later release will keep reading version 1 and will write a newer version.
 
-Nothing here is a new cryptographic construction. The only thing QuantumKit defines is the small header that says what the bytes are and which algorithms made them.
+Nothing here is a new cryptographic construction. The only thing pqward defines is the small header that says what the bytes are and which algorithms made them.
 
 ## Common layout
 
@@ -25,12 +25,12 @@ A reader must reject an unknown tag, version or algorithm, and any content of th
 
 | Tag | Item |
 |---|---|
-| `QKSP` | Seal public key |
-| `QKSS` | Seal private key |
-| `QKSE` | Sealed envelope |
-| `QKVP` | Signing public key |
-| `QKVS` | Signing private key |
-| `QKSG` | Signature |
+| `PWSP` | Seal public key |
+| `PWSS` | Seal private key |
+| `PWSE` | Sealed envelope |
+| `PWVP` | Signing public key |
+| `PWVS` | Signing private key |
+| `PWSG` | Signature |
 
 ## Sealing
 
@@ -46,14 +46,14 @@ HPKE in base mode, single shot (RFC 9180, section 6.1), with this suite:
 
 | Item | Layout |
 |---|---|
-| Seal public key | `QKSP` `01` `647a` then the 1216-byte KEM public key |
-| Seal private key | `QKSS` `01` `647a` then the 32-byte KEM private key, which is the seed the draft calls `skRm` (Nsk = 32) |
+| Seal public key | `PWSP` `01` `647a` then the 1216-byte KEM public key |
+| Seal private key | `PWSS` `01` `647a` then the 32-byte KEM private key, which is the seed the draft calls `skRm` (Nsk = 32) |
 
 ### Envelope
 
 | Bytes | Meaning |
 |---|---|
-| 4 | `QKSE` |
+| 4 | `PWSE` |
 | 1 | `01` |
 | 2 | KEM identifier, `647a` |
 | 2 | KDF identifier, `0002` |
@@ -68,7 +68,7 @@ The first 11 bytes, up to and including the AEAD identifier, are the header.
 
 | Input | Value |
 |---|---|
-| `info` | The 25 ASCII bytes `quantumkit seal preview 1` |
+| `info` | The 25 ASCII bytes `pqward seal preview 1` |
 | `aad` | The 11-byte header, followed by the caller's context bytes |
 | `psk`, `psk_id` | Not used |
 
@@ -82,9 +82,9 @@ ML-DSA-65 (FIPS 204), pure mode, with the empty context string, over the message
 
 | Item | Layout |
 |---|---|
-| Signing public key | `QKVP` `01` `0001` then the 1952-byte ML-DSA-65 public key |
-| Signing private key | `QKVS` `01` `0001` then the private key as PKCS#8 DER. QuantumKit writes the seed-only form (a 32-byte seed; 54 bytes of DER in all). A reader should also accept the expanded-key form and the form holding both. |
-| Signature | `QKSG` `01` `0001` then the 3309-byte ML-DSA-65 signature |
+| Signing public key | `PWVP` `01` `0001` then the 1952-byte ML-DSA-65 public key |
+| Signing private key | `PWVS` `01` `0001` then the private key as PKCS#8 DER. pqward writes the seed-only form (a 32-byte seed; 54 bytes of DER in all). A reader should also accept the expanded-key form and the form holding both. |
+| Signature | `PWSG` `01` `0001` then the 3309-byte ML-DSA-65 signature |
 
 Remove the seven-byte header and what is left is a standard ML-DSA-65 public key or signature. Any conforming verifier accepts it: the test suite checks this with OpenSSL.
 
@@ -94,7 +94,7 @@ Sealing keeps data secret and detects any change to the envelope. It does not id
 
 ## Implementation
 
-`seal` and `open` are implemented with `hpke-rs` on libcrux. By libcrux's own account its ML-KEM-768, X25519 and HKDF are formally verified, and its AES-GCM, its SHA-3, the code combining the two key exchanges and its random number generator are not yet. The key encapsulation and HPKE key schedule are checked in the test suite against the vector published in draft-ietf-hpke-pq-05, Appendix A.5. The draft publishes no vector for the exact suite used here (HKDF-SHA384 with AES-256-GCM), so the complete envelope is checked only against QuantumKit's own vectors.
+`seal` and `open` are implemented with `hpke-rs` on libcrux. By libcrux's own account its ML-KEM-768, X25519 and HKDF are formally verified, and its AES-GCM, its SHA-3, the code combining the two key exchanges and its random number generator are not yet. The key encapsulation and HPKE key schedule are checked in the test suite against the vector published in draft-ietf-hpke-pq-05, Appendix A.5. The draft publishes no vector for the exact suite used here (HKDF-SHA384 with AES-256-GCM), so the complete envelope is checked only against pqward's own vectors.
 
 ## Test vectors
 

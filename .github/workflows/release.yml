@@ -26,7 +26,7 @@ jobs:
         run: |
           version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
           test "v$version" = "$TAG" || { echo "tag $TAG does not match Cargo.toml version $version" >&2; exit 1; }
-      - run: gh release create "$TAG" --draft --title "QuantumKit $TAG" --generate-notes
+      - run: gh release create "$TAG" --draft --title "pqward $TAG" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -48,21 +48,21 @@ jobs:
       - name: Build the static binary
         run: >
           docker buildx build --platform linux/${{ matrix.arch }}
-          -f deploy/docker/Dockerfile -t quantumkit:release --load .
+          -f deploy/docker/Dockerfile -t pqward:release --load .
       - name: Take the binary out of the image and check it runs
         run: |
-          container="$(docker create quantumkit:release)"
-          docker cp "$container:/quantumkit" ./quantumkit
+          container="$(docker create pqward:release)"
+          docker cp "$container:/pqward" ./pqward
           docker rm "$container"
-          ./quantumkit --version
-          test "$(./quantumkit --version)" = "quantumkit ${TAG#v}"
+          ./pqward --version
+          test "$(./pqward --version)" = "pqward ${TAG#v}"
       - name: Package, checksum and sign
         run: |
-          archive="quantumkit-${TAG}-linux-${{ matrix.arch }}.tar.gz"
-          tar -czf "$archive" quantumkit README.md LICENSE THIRD-PARTY-NOTICES.md
+          archive="pqward-${TAG}-linux-${{ matrix.arch }}.tar.gz"
+          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-NOTICES.md
           sha256sum "$archive" > "$archive.sha256"
           cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
-      - run: gh release upload "$TAG" quantumkit-*.tar.gz quantumkit-*.sha256 quantumkit-*.sigstore.json
+      - run: gh release upload "$TAG" pqward-*.tar.gz pqward-*.sha256 pqward-*.sigstore.json
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -76,9 +76,9 @@ jobs:
       - name: Software bill of materials
         run: |
           cargo install --locked cargo-cyclonedx
-          cargo cyclonedx --format json --manifest-path crates/quantumkit/Cargo.toml
-          cp crates/quantumkit/*.cdx.json "quantumkit-${TAG}.cdx.json"
-      - run: gh release upload "$TAG" "quantumkit-${TAG}.cdx.json"
+          cargo cyclonedx --format json --manifest-path crates/pqward/Cargo.toml
+          cp crates/pqward/*.cdx.json "pqward-${TAG}.cdx.json"
+      - run: gh release upload "$TAG" "pqward-${TAG}.cdx.json"
         env:
           GH_TOKEN: ${{ github.token }}
       - run: gh release edit "$TAG" --draft=false

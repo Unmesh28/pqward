@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
-use qk_seal::KeyPair;
+use pqward_seal::KeyPair;
 
 /// Change `valid` in a way chosen by the fuzzer: overwrite bytes, truncate, or
 /// insert. Starting from something valid is what gets inputs past the header
@@ -31,8 +31,8 @@ fn mutate(valid: &[u8], recipe: &[u8]) -> Vec<u8> {
 fuzz_target!(|data: &[u8]| {
     static VALID: OnceLock<(KeyPair, Vec<u8>)> = OnceLock::new();
     let (keys, envelope) = VALID.get_or_init(|| {
-        let keys = qk_seal::generate_seal_key().unwrap();
-        let envelope = qk_seal::seal(&keys.public, b"fuzz", b"context").unwrap();
+        let keys = pqward_seal::generate_seal_key().unwrap();
+        let envelope = pqward_seal::seal(&keys.public, b"fuzz", b"context").unwrap();
         (keys, envelope)
     });
     let Some((&which, recipe)) = data.split_first() else {
@@ -41,25 +41,25 @@ fuzz_target!(|data: &[u8]| {
     match which % 4 {
         0 => {
             let damaged = mutate(envelope, recipe);
-            let opened = qk_seal::open(&keys.private, &damaged, b"context");
+            let opened = pqward_seal::open(&keys.private, &damaged, b"context");
             assert_eq!(opened.is_ok(), damaged == *envelope);
         }
         1 => {
             let damaged = mutate(&keys.private, recipe);
-            let opened = qk_seal::open(&damaged, envelope, b"context");
+            let opened = pqward_seal::open(&damaged, envelope, b"context");
             assert_eq!(opened.is_ok(), damaged == keys.private);
         }
         2 => {
             // A damaged public key either is refused or seals something the real
             // private key cannot open.
             let damaged = mutate(&keys.public, recipe);
-            if let Ok(sealed) = qk_seal::seal(&damaged, b"fuzz", b"context") {
-                let opened = qk_seal::open(&keys.private, &sealed, b"context");
+            if let Ok(sealed) = pqward_seal::seal(&damaged, b"fuzz", b"context") {
+                let opened = pqward_seal::open(&keys.private, &sealed, b"context");
                 assert_eq!(opened.is_ok(), damaged == keys.public);
             }
         }
         _ => {
-            let opened = qk_seal::open(&keys.private, envelope, recipe);
+            let opened = pqward_seal::open(&keys.private, envelope, recipe);
             assert_eq!(opened.is_ok(), recipe == b"context");
         }
     }

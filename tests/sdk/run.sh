@@ -7,20 +7,20 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../.."
 cd "$root"
 
-cargo build --locked -p quantumkit
+cargo build --locked -p pqward
 "$root/bindings/node/build.sh"
 "$root/bindings/python/build.sh"
-cli="$root/target/debug/quantumkit"
+cli="$root/target/debug/pqward"
 
 echo "== each language's own tests, including the shared vectors"
-cargo test --locked -p qk-seal
+cargo test --locked -p pqward-seal
 (cd bindings/node && node --test test/sdk.test.js)
 (cd bindings/python && python3 -m unittest discover -s tests)
 
 echo "== an independent implementation checks the signature format"
 if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa-65'; then
-  cargo test --locked -p qk-seal --test vectors -- --ignored openssl_verifies
-  cargo test --locked -p quantumkit --test pki_cli -- --ignored openssl_verifies
+  cargo test --locked -p pqward-seal --test vectors -- --ignored openssl_verifies
+  cargo test --locked -p pqward --test pki_cli -- --ignored openssl_verifies
 else
   echo "skipped: this OpenSSL has no ML-DSA (needs 3.5 or later)"
 fi

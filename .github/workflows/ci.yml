@@ -34,7 +34,7 @@ jobs:
         # The scan verifier records failures; the proxy pin verifier narrows trust to one key.
         run: |
           ! grep -rn '\.dangerous()' crates --include='*.rs' \
-            | grep -v -e '^crates/qk-scan/src/verifier.rs' -e '^crates/qk-proxy/src/pin.rs'
+            | grep -v -e '^crates/pqward-scan/src/verifier.rs' -e '^crates/pqward-proxy/src/pin.rs'
 
   supply-chain:
     name: Dependency policy and advisories
@@ -55,12 +55,12 @@ jobs:
       - run: tests/interop/run.sh
 
   helm:
-    name: Helm chart renders a configuration quantumkit accepts
+    name: Helm chart renders a configuration pqward accepts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install
-      - run: cargo build --locked -p quantumkit
+      - run: cargo build --locked -p pqward
       # Helm is on the runner. tests/helm/cluster.sh, which installs the chart
       # into a throwaway cluster, is run by hand: it needs a privileged container.
       - run: tests/helm/run.sh
@@ -91,6 +91,6 @@ jobs:
       - name: Build the static binary into an empty image
         run: >
           docker buildx build --platform linux/${{ matrix.arch }}
-          -f deploy/docker/Dockerfile -t quantumkit:ci --load .
+          -f deploy/docker/Dockerfile -t pqward:ci --load .
       - name: Run it from the empty image
-        run: docker run --rm --platform linux/${{ matrix.arch }} quantumkit:ci --version
+        run: docker run --rm --platform linux/${{ matrix.arch }} pqward:ci --version
