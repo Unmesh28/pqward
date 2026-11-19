@@ -1,2 +1,2 @@
-pqward.abi3.so
+*.abi3.so
 __pycache__/
