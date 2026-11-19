@@ -1,0 +1,39 @@
+# Configuration for `cargo about`, which writes THIRD-PARTY-LICENSES.md: the
+# licence text and copyright notice of every component built into pqward.
+#
+#   cargo about generate --locked --offline -m crates/pqward/Cargo.toml about.hbs -o THIRD-PARTY-LICENSES.md
+#
+# `--offline` makes it read licence texts from the components' own files, not
+# from a web service, so the result is the same wherever it is generated.
+
+# Licences a component may have. This list is for writing the file; which
+# licences are allowed at all is decided by deny.toml.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "ISC",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+    "CC0-1.0",
+    "Unlicense",
+    "OpenSSL",
+    "Apache-2.0 WITH LLVM-exception",
+]
+
+# The platforms pqward is built for.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+# Only what ends up in the program: not tools used to build or test it.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

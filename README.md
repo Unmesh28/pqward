@@ -2,16 +2,9 @@
 
 **Post-quantum cryptography (PQC) readiness scanner and TLS proxy. See whether your servers are protected against quantum computers, fix the ones that are not, and prove it.**
 
-A real run, shortened:
+![A terminal running pqward scan on two websites. cloudflare.com is protected against quantum computers. wikipedia.org is not, and gets a fix.](docs/scan.svg)
 
-```
-$ pqward scan cloudflare.com wikipedia.org
-cloudflare.com:443
-  Recorded-traffic protection   YES       hybrid key exchange X25519MLKEM768 (observed)
-wikipedia.org:443
-  Recorded-traffic protection   NO        server only accepts X25519 (observed)
-  Fix                           Upgrade this server's TLS library ... or put a post-quantum proxy in front of it
-```
+A real run on 19 November 2026; results change as sites are updated.
 
 pqward tells you whether your servers are protected against a future quantum computer, in plain language, and what to do about the ones that are not. It checks by making real connections and reporting what was actually negotiated, never what a configuration file claims. It uses only standardized algorithms and maintained cryptographic libraries; it does not invent cryptography.
 
@@ -29,7 +22,22 @@ If you do not know the commands, `pqward ask "is shop.example.com protected?"` c
 
 It also includes a small library, in preview, for encrypting and signing your own data with post-quantum algorithms: see [Encrypt and sign your own data](#encrypt-and-sign-your-own-data-preview).
 
-## Install from source
+## Install
+
+Download a ready-made program from the [releases page](https://github.com/Unmesh28/pqward/releases), or in one line:
+
+```sh
+# Linux on x86-64 (for ARM, replace amd64 with arm64)
+curl -L https://github.com/Unmesh28/pqward/releases/latest/download/pqward-linux-amd64.tar.gz | tar xz
+# macOS on Apple Silicon
+curl -L https://github.com/Unmesh28/pqward/releases/latest/download/pqward-macos-arm64.tar.gz | tar xz
+
+./pqward scan example.com
+```
+
+Each download comes with a SHA-256 checksum and a Sigstore signature made by the release workflow.
+
+### From source
 
 You need a Rust toolchain, a C compiler and CMake.
 
@@ -423,6 +431,10 @@ pqward collects nothing. It has no telemetry, no account, no update check and no
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Why the tool is built the way it is, and what it deliberately leaves out, is in the [design document](docs/design.md).
 
+## Built on
+
+pqward does not implement cryptography. It puts existing, maintained open-source work together, chiefly [rustls](https://github.com/rustls/rustls) and [AWS-LC](https://github.com/aws/aws-lc) through [aws-lc-rs](https://github.com/aws/aws-lc-rs) for TLS and the post-quantum algorithms, [Tokio](https://tokio.rs) and [hyper](https://hyper.rs) for networking, [rcgen](https://github.com/rustls/rcgen) for certificates, and [hpke-rs](https://github.com/cryspen/hpke-rs) with [libcrux](https://github.com/cryspen/libcrux) for the sealing preview. Every component, with its licence and copyright notice, is listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+
 ## Licence
 
-Apache-2.0. There is no warranty: see sections 7 and 8 of the [licence](LICENSE). Third-party components are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Apache-2.0. There is no warranty: see sections 7 and 8 of the [licence](LICENSE). The licences of the components it is built from are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), with notes on particular ones in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

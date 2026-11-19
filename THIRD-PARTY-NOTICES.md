@@ -1,6 +1,6 @@
 # Third-party notices
 
-pqward is licensed under Apache-2.0. It is built from open-source components under their own licences; `cargo deny check licenses` lists and enforces them. One of those licences asks that you be told where to find the source, which this file does.
+pqward is licensed under Apache-2.0. It is built from open-source components under their own licences. [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists every one of them with its licence text and copyright notice, and is shipped with every release; `cargo deny check licenses` enforces which licences are allowed. One of those licences asks that you be told where to find the source, which this file does.
 
 ## Components under the Mozilla Public License 2.0
 

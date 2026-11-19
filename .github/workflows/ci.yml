@@ -45,6 +45,14 @@ jobs:
       - run: cargo install --locked cargo-deny@0.21.0 cargo-audit@0.23.0
       - run: cargo deny check
       - run: cargo audit
+      - name: The third-party licences file matches the dependencies
+        # If this fails, a dependency changed: regenerate the file with the
+        # command at the top of about.toml and commit it.
+        run: |
+          cargo install --locked cargo-about@0.9.3 --features cli
+          cargo fetch --locked
+          cargo about generate --locked --offline -m crates/pqward/Cargo.toml about.hbs -o /tmp/licences.md
+          cmp /tmp/licences.md THIRD-PARTY-LICENSES.md
 
   interop:
     name: Interop with Caddy, nginx, Go and OpenSSL

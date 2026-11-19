@@ -1,8 +1,8 @@
 # Builds, checksums, signs and publishes a release when a version tag is pushed.
 #
-# This workflow has never been run. It was written alongside the code and cannot be
-# exercised without pushing a tag to GitHub. Read it and do a dry run on a
-# pre-release tag (for example v0.1.0-rc.1) before relying on it.
+# A tag is `v` and the version in Cargo.toml, for example `v0.5.0`. A trial run
+# uses the same version with a suffix, for example `v0.5.0-rc.1`, and is
+# published as a pre-release.
 name: Release
 
 on:
@@ -25,13 +25,20 @@ jobs:
       - name: The tag must match the crate version
         run: |
           version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
-          test "v$version" = "$TAG" || { echo "tag $TAG does not match Cargo.toml version $version" >&2; exit 1; }
-      - run: gh release create "$TAG" --draft --title "pqward $TAG" --generate-notes
+          tagged="${TAG#v}"
+          tagged="${tagged%%-*}"
+          test "$tagged" = "$version" || { echo "tag $TAG does not match Cargo.toml version $version" >&2; exit 1; }
+      - name: Create the draft
+        run: |
+          case "$TAG" in
+            *-*) gh release create "$TAG" --draft --prerelease --title "pqward $TAG" --generate-notes ;;
+            *) gh release create "$TAG" --draft --title "pqward $TAG" --generate-notes ;;
+          esac
         env:
           GH_TOKEN: ${{ github.token }}
 
-  build:
-    name: Build (${{ matrix.arch }})
+  linux:
+    name: Linux (${{ matrix.arch }})
     needs: create
     strategy:
       fail-fast: true
@@ -54,13 +61,37 @@ jobs:
           container="$(docker create pqward:release)"
           docker cp "$container:/pqward" ./pqward
           docker rm "$container"
-          ./pqward --version
-          test "$(./pqward --version)" = "pqward ${TAG#v}"
+          version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          test "$(./pqward --version)" = "pqward $version"
       - name: Package, checksum and sign
         run: |
-          archive="pqward-${TAG}-linux-${{ matrix.arch }}.tar.gz"
-          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-NOTICES.md
+          archive="pqward-linux-${{ matrix.arch }}.tar.gz"
+          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-LICENSES.md THIRD-PARTY-NOTICES.md
           sha256sum "$archive" > "$archive.sha256"
+          cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
+      - run: gh release upload "$TAG" pqward-*.tar.gz pqward-*.sha256 pqward-*.sigstore.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  macos:
+    name: macOS (arm64)
+    needs: create
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - run: rustup toolchain install
+      - run: cargo build --release --locked -p pqward
+      - name: Check it runs
+        run: |
+          cp target/release/pqward ./pqward
+          version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          test "$(./pqward --version)" = "pqward $version"
+      - name: Package, checksum and sign
+        run: |
+          archive="pqward-macos-arm64.tar.gz"
+          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-LICENSES.md THIRD-PARTY-NOTICES.md
+          shasum -a 256 "$archive" > "$archive.sha256"
           cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
       - run: gh release upload "$TAG" pqward-*.tar.gz pqward-*.sha256 pqward-*.sigstore.json
         env:
@@ -68,7 +99,7 @@ jobs:
 
   publish:
     name: SBOM and publish
-    needs: build
+    needs: [linux, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
