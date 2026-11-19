@@ -9,24 +9,28 @@
 //!
 //! - It can only pick one of the five actions listed by [`tools_json`] and fill
 //!   in that action's arguments. Anything else is refused.
-//! - Every address, name, number and file in the suggestion must be something
-//!   the person typed. The model cannot introduce a server or a path.
-//! - A value is one plain word: no spaces, no shell characters, no leading
-//!   hyphen. The command line built from it is still parsed by the same parser
-//!   as a typed command, and is never given to a shell.
-//! - No text from the model is repeated to the person, apart from values that
-//!   have passed those checks.
+//! - Every address, name, number and file in the suggestion must be a word the
+//!   person typed, and the command is built from the person's spelling of it,
+//!   not the model's. The model cannot introduce a server or a path.
+//! - A value is one plain ASCII word: no spaces, no shell characters, no
+//!   leading hyphen. The command line built from it is still parsed by the same
+//!   parser as a typed command, and is never given to a shell.
+//! - Nothing the model wrote is repeated to the person. A refusal says what
+//!   kind of thing was wrong, never the thing itself: a "value" can be a
+//!   sentence in disguise.
 //!
 //! Whether a server is protected is never the model's to say. That comes from
 //! the command, which behaves exactly as if the person had typed it.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
+use std::net::Ipv6Addr;
 
 use serde_json::{json, Map, Value};
 
-/// The longest sentence passed to an assistant, in bytes.
-const SENTENCE_LIMIT: usize = 2000;
+/// The longest sentence passed to an assistant, in characters and in bytes.
+const SENTENCE_CHARS: usize = 2000;
+const SENTENCE_BYTES: usize = 4 * SENTENCE_CHARS;
 /// The longest reply read from an assistant, in bytes.
 pub const REPLY_LIMIT: usize = 64 * 1024;
 /// The longest single value in a suggestion, in bytes.
@@ -37,8 +41,9 @@ const VALUE_LIMIT: usize = 255;
 pub struct Suggestion {
     /// The command line, without the program name: `["scan", "shop.example.com"]`.
     pub args: Vec<String>,
-    /// What the command does, in QuantumKit's own words.
-    pub what_it_does: &'static str,
+    /// What the command does, in QuantumKit's own words. Made only of fixed
+    /// text: nothing from the model or the sentence is in it.
+    pub what_it_does: String,
     /// True when the command starts something or writes files. Such a command
     /// is never run without the person saying yes.
     pub changes_something: bool,
@@ -54,8 +59,10 @@ pub enum Refusal {
     /// The reply was not a suggestion QuantumKit can use. The text is
     /// QuantumKit's own and safe to show.
     NotUnderstood(String),
-    /// The suggestion mentions this value, which the person did not type.
-    NotInYourWords(String),
+    /// The suggestion mentions something of this kind ("a server address",
+    /// "a port") that the person did not type. The value itself is not kept:
+    /// it came from the model and must not be shown.
+    NotInYourWords(&'static str),
     /// The sentence itself cannot be used.
     Sentence(String),
 }
@@ -72,9 +79,9 @@ impl fmt::Display for Refusal {
             Refusal::NotUnderstood(why) => {
                 write!(f, "the assistant's suggestion cannot be used: {why}")
             }
-            Refusal::NotInYourWords(value) => write!(
+            Refusal::NotInYourWords(kind) => write!(
                 f,
-                "the assistant suggested `{value}`, which is not in what you typed. Nothing was run. Write the exact server, port or file in your request"
+                "the assistant suggested {kind} that is not in what you typed. Nothing was run. Write the exact server, port or file in your request"
             ),
             Refusal::Sentence(why) => write!(f, "that request cannot be used: {why}"),
         }
@@ -84,16 +91,6 @@ impl fmt::Display for Refusal {
 fn not_understood(why: impl Into<String>) -> Refusal {
     Refusal::NotUnderstood(why.into())
 }
-
-const SCAN: &str =
-    "Makes a few test connections to that server and reports whether it is protected. Changes nothing.";
-const PROXY_TRIAL: &str = "Starts a proxy on this machine, on port 8443, that gives clients post-quantum protection and forwards them to your application. It uses a trial certificate that clients cannot verify, so it is for trying out only. It keeps running until you stop it with Ctrl-C.";
-const PROXY: &str = "Starts a proxy on this machine, on port 8443, that gives clients post-quantum protection and forwards them to your application. It keeps running until you stop it with Ctrl-C.";
-const DOCTOR: &str =
-    "Checks a proxy setup with real connections and reports what is fine and what is not. Changes nothing.";
-const AUTHORITY: &str =
-    "Creates a private certificate authority in that directory: two new files. It never overwrites a file.";
-const ISSUE: &str = "Creates a certificate and its private key from the authority in that directory: two new files. It never overwrites a file.";
 
 /// The five actions, as the list of tools given to the assistant. The shape is
 /// the common one (`type: function`), which the Needle runner also accepts.
@@ -169,7 +166,7 @@ pub fn check_sentence(sentence: &str) -> Result<(), Refusal> {
     if trimmed.is_empty() {
         return refuse("it is empty. Say what you want to do, for example: check whether shop.example.com is protected");
     }
-    if sentence.len() > SENTENCE_LIMIT {
+    if sentence.len() > SENTENCE_BYTES || sentence.chars().count() > SENTENCE_CHARS {
         return refuse("it is longer than 2,000 characters");
     }
     // It is passed to the assistant program as the value of an option. One that
@@ -181,6 +178,29 @@ pub fn check_sentence(sentence: &str) -> Result<(), Refusal> {
         return refuse("it contains a line break or another control character");
     }
     Ok(())
+}
+
+/// True for an address on this machine.
+fn is_this_machine(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+/// True when a word could be the name or address of a machine: it is
+/// `localhost`, or it has a dot or a colon in it. A model that puts an
+/// ordinary word of the sentence ("protected", "please", "3000") where a
+/// server belongs has misread the sentence.
+fn looks_like_a_machine(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    let without_scheme = ["https://", "http://", "ssh://"]
+        .iter()
+        .find_map(|scheme| lower.strip_prefix(scheme))
+        .unwrap_or(&lower);
+    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+    if host == "localhost" || host.starts_with("localhost:") {
+        return true;
+    }
+    host.contains('.') || host.contains(':')
 }
 
 /// Turn an assistant's reply into a suggestion, or say why not.
@@ -197,37 +217,57 @@ pub fn suggestion(reply: &[u8], sentence: &str) -> Result<Suggestion, Refusal> {
         fields: arguments,
         said: &said,
     };
+    let not_a_machine =
+        || not_understood("what it gave as the server is not a server name or address");
 
     let found = match name.as_str() {
         "check_server" => {
-            let address = arguments.word("address")?;
+            let address = arguments.word("address", "a server address")?;
+            if !looks_like_a_machine(&address) {
+                return Err(not_a_machine());
+            }
             let ssh = arguments.choice("kind", &["website", "ssh"])? == Some(1);
-            let target = match (ssh, address.contains("://")) {
+            let has_scheme = address.contains("://");
+            let is_ssh_address = address.to_ascii_lowercase().starts_with("ssh://");
+            let target = match (ssh, has_scheme) {
                 (false, _) => address,
                 (true, false) => format!("ssh://{address}"),
-                (true, true) if address.starts_with("ssh://") => address,
+                (true, true) if is_ssh_address => address,
                 (true, true) => {
                     return Err(not_understood("it gave a web address for an SSH server"))
                 }
             };
+            let what_it_does = if ssh || is_ssh_address {
+                "Reads what that SSH server offers to clients and reports whether it is protected against quantum computers. It does not log in. Changes nothing."
+            } else {
+                "Makes a few test connections to that website's server and reports whether it is protected against quantum computers. Changes nothing."
+            };
             Suggestion {
                 args: vec!["scan".to_string(), target],
-                what_it_does: SCAN,
+                what_it_does: what_it_does.to_string(),
                 changes_something: false,
             }
         }
         "protect_application" | "check_protection" => {
             let port = arguments.port("port")?;
-            let host = arguments
-                .optional_word("host")?
-                .unwrap_or_else(|| "127.0.0.1".to_string());
-            let host = if host.contains(':') && !host.starts_with('[') {
-                format!("[{host}]")
-            } else {
-                host
+            let host = match arguments.optional_word("host", "a machine")? {
+                None => "127.0.0.1".to_string(),
+                Some(host) => {
+                    let bare = host.trim_start_matches('[').trim_end_matches(']');
+                    if host.contains('/') || !looks_like_a_machine(&host) {
+                        return Err(not_a_machine());
+                    }
+                    // A colon belongs in a host only as part of an IPv6
+                    // address. `name:port` here would be read as a name.
+                    match (host.contains(':'), bare.parse::<Ipv6Addr>().is_ok()) {
+                        (false, _) => host,
+                        (true, true) => format!("[{bare}]"),
+                        (true, false) => return Err(not_a_machine()),
+                    }
+                }
             };
-            let certificate = arguments.optional_word("certificate")?;
-            let private_key = arguments.optional_word("private_key")?;
+            let certificate = arguments.optional_word("certificate", "a certificate file")?;
+            let private_key = arguments.optional_word("private_key", "a private key file")?;
             let protect = name == "protect_application";
             let mut args = vec![
                 if protect { "proxy" } else { "doctor" }.to_string(),
@@ -249,18 +289,40 @@ pub fn suggestion(reply: &[u8], sentence: &str) -> Result<Suggestion, Refusal> {
                     ))
                 }
             };
+            let mut what_it_does = String::new();
+            if protect {
+                what_it_does.push_str(
+                    "Starts a proxy on this machine, on port 8443, in front of your application. Clients that connect to the proxy get post-quantum protection. Other machines on your network will be able to reach your application through it.",
+                );
+                if trial {
+                    what_it_does.push_str(
+                        " It uses a trial certificate that clients cannot verify, so it is for trying out only.",
+                    );
+                }
+                if !is_this_machine(&host) {
+                    what_it_does.push_str(
+                        " Your application is on another machine, and the connection from the proxy to it is not encrypted.",
+                    );
+                }
+                what_it_does.push_str(" It keeps running until you stop it with Ctrl-C.");
+            } else {
+                what_it_does.push_str(
+                    "Checks a proxy set-up with real connections and reports what is fine and what is not. Changes nothing.",
+                );
+                if trial {
+                    what_it_does.push_str(
+                        " No certificate file was named, so it checks the set-up as if it used the trial certificate. If your proxy has a real certificate, the warning about a trial certificate will not apply to you: name the certificate and key files in your request instead.",
+                    );
+                }
+            }
             Suggestion {
                 args,
-                what_it_does: match (protect, trial) {
-                    (true, true) => PROXY_TRIAL,
-                    (true, false) => PROXY,
-                    (false, _) => DOCTOR,
-                },
+                what_it_does,
                 changes_something: protect,
             }
         }
         "create_authority" => {
-            let directory = arguments.word("directory")?;
+            let directory = arguments.word("directory", "a directory")?;
             Suggestion {
                 args: vec![
                     "pki".to_string(),
@@ -268,14 +330,14 @@ pub fn suggestion(reply: &[u8], sentence: &str) -> Result<Suggestion, Refusal> {
                     "--dir".to_string(),
                     directory,
                 ],
-                what_it_does: AUTHORITY,
+                what_it_does: "Creates a private certificate authority in that directory, making the directory if it is not there: two new files. It never overwrites a file.".to_string(),
                 changes_something: true,
             }
         }
         "issue_certificate" => {
-            let directory = arguments.word("directory")?;
-            let certificate_name = arguments.word("name")?;
-            let output = arguments.word("output")?;
+            let directory = arguments.word("directory", "a directory")?;
+            let certificate_name = arguments.word("name", "a host name")?;
+            let output = arguments.word("output", "a file name")?;
             let client = arguments.choice("use", &["server", "client"])? == Some(1);
             let mut args = vec![
                 "pki".to_string(),
@@ -292,7 +354,10 @@ pub fn suggestion(reply: &[u8], sentence: &str) -> Result<Suggestion, Refusal> {
             }
             Suggestion {
                 args,
-                what_it_does: ISSUE,
+                what_it_does: format!(
+                    "Creates a {} certificate and its private key from the authority in that directory: two new files. It never overwrites a file.",
+                    if client { "client" } else { "server" }
+                ),
                 changes_something: true,
             }
         }
@@ -311,21 +376,29 @@ pub fn suggestion(reply: &[u8], sentence: &str) -> Result<Suggestion, Refusal> {
 /// Three shapes are read: `{"function_calls": [...]}` (the Needle runner),
 /// `{"tool_calls": [{"function": {...}}]}` (the common chat format, where the
 /// arguments may be a JSON string), and a bare call or a bare list of calls.
+/// A reply with both lists is counted as a whole: one call in each is two.
 fn single_call(reply: &Value) -> Result<(String, Map<String, Value>), Refusal> {
     let unreadable = || not_understood("its reply was not in a form QuantumKit reads");
-    let calls: Vec<&Value> = match reply {
-        Value::Array(calls) => calls.iter().collect(),
+    let mut calls: Vec<&Value> = Vec::new();
+    match reply {
+        Value::Array(listed) => calls.extend(listed),
         Value::Object(fields) => {
-            if let Some(calls) = fields.get("function_calls").or(fields.get("tool_calls")) {
-                calls.as_array().ok_or_else(unreadable)?.iter().collect()
-            } else if fields.contains_key("name") {
-                vec![reply]
-            } else {
-                return Err(unreadable());
+            let mut any_list = false;
+            for key in ["function_calls", "tool_calls"] {
+                if let Some(listed) = fields.get(key) {
+                    calls.extend(listed.as_array().ok_or_else(unreadable)?);
+                    any_list = true;
+                }
+            }
+            if !any_list {
+                if !fields.contains_key("name") {
+                    return Err(unreadable());
+                }
+                calls.push(reply);
             }
         }
         _ => return Err(unreadable()),
-    };
+    }
     let call = match calls.as_slice() {
         [] => return Err(Refusal::NothingFound),
         [call] => *call,
@@ -348,9 +421,11 @@ fn single_call(reply: &Value) -> Result<(String, Map<String, Value>), Refusal> {
     Ok((name.to_string(), arguments))
 }
 
-/// What the person typed, as the set of words a suggestion may use.
+/// What the person typed, as the words a suggestion may use, each kept in the
+/// spelling they typed it in.
 struct Said {
-    words: HashSet<String>,
+    /// Lower-cased word → the spellings of it that were typed.
+    words: HashMap<String, Vec<String>>,
 }
 
 impl Said {
@@ -359,50 +434,74 @@ impl Said {
     /// `shop.example.com` and `8443`. Parts of a name are never given:
     /// `example.com` is not something a person who typed `shop.example.com` said.
     fn new(sentence: &str) -> Said {
-        let mut words = HashSet::new();
+        let mut said = Said {
+            words: HashMap::new(),
+        };
         for word in sentence.split_whitespace() {
-            let word = word.to_lowercase();
             let word = word
                 .trim_start_matches(['"', '\'', '(', '<', '`'])
                 .trim_end_matches(['"', '\'', ')', '>', '`', ',', '.', ';', ':', '!', '?']);
-            if word.is_empty() {
+            // Values are plain ASCII, so only an ASCII word can be one.
+            if word.is_empty() || !word.is_ascii() {
                 continue;
             }
-            words.insert(word.to_string());
+            said.add(word);
             // Only a word written as an address (`https://…`) is taken apart at
             // its path. `certs/site.pem` is a file, and naming it is not naming
             // `certs`.
-            let host_and_port = match ["https://", "http://", "ssh://"]
+            let scheme_length = ["https://", "http://", "ssh://"]
                 .iter()
-                .find_map(|scheme| word.strip_prefix(scheme))
-            {
-                Some(rest) => {
-                    words.insert(rest.to_string());
+                .find(|scheme| {
+                    word.get(..scheme.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+                })
+                .map(|scheme| scheme.len());
+            let host_and_port = match scheme_length {
+                Some(length) => {
+                    let rest = &word[length..];
+                    said.add(rest);
                     rest.split('/').next().unwrap_or(rest)
                 }
                 None if word.contains('/') => continue,
                 None => word,
             };
-            words.insert(host_and_port.to_string());
+            said.add(host_and_port);
             if let Some((host, port)) = host_and_port.rsplit_once(':') {
                 let is_port = !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
                 // A bare IPv6 address is full of colons; only `[address]:port`
                 // and `name:port` are a host and a port.
                 let bracketed = host.starts_with('[') && host.ends_with(']');
                 if is_port && (bracketed || !host.contains(':')) && !host.is_empty() {
-                    words.insert(host.to_string());
-                    words.insert(port.to_string());
+                    said.add(host);
+                    said.add(port);
                     if bracketed {
-                        words.insert(host[1..host.len() - 1].to_string());
+                        said.add(&host[1..host.len() - 1]);
                     }
                 }
             }
         }
-        Said { words }
+        said
     }
 
-    fn contains(&self, value: &str) -> bool {
-        self.words.contains(&value.to_lowercase())
+    fn add(&mut self, typed: &str) {
+        if typed.is_empty() {
+            return;
+        }
+        let spellings = self.words.entry(typed.to_ascii_lowercase()).or_default();
+        if !spellings.iter().any(|spelling| spelling == typed) {
+            spellings.push(typed.to_string());
+        }
+    }
+
+    /// The person's own spelling of a word the model used, if they typed it.
+    /// When they typed it in several spellings, the model's must be one of them.
+    fn spelling(&self, value: &str) -> Option<&str> {
+        let spellings = self.words.get(&value.to_ascii_lowercase())?;
+        match spellings.as_slice() {
+            [only] => Some(only),
+            several => several.iter().find(|spelling| *spelling == value),
+        }
+        .map(String::as_str)
     }
 }
 
@@ -424,35 +523,38 @@ impl Arguments<'_> {
         }
     }
 
-    /// A required value that is one plain word the person typed.
-    fn word(&mut self, name: &str) -> Result<String, Refusal> {
-        self.optional_word(name)?
+    /// A required value that is one plain word the person typed. `kind` is how
+    /// a refusal describes it.
+    fn word(&mut self, name: &str, kind: &'static str) -> Result<String, Refusal> {
+        self.optional_word(name, kind)?
             .ok_or_else(|| not_understood("it left out something the command needs"))
     }
 
-    fn optional_word(&mut self, name: &str) -> Result<Option<String>, Refusal> {
+    fn optional_word(&mut self, name: &str, kind: &'static str) -> Result<Option<String>, Refusal> {
         let Some(value) = self.take(name) else {
             return Ok(None);
         };
         let Value::String(value) = value else {
             return Err(not_understood("a value was not text"));
         };
-        // Letters, digits and the punctuation of host names, addresses and
-        // file paths. Nothing a shell or an option parser gives meaning to.
+        // ASCII letters, digits and the punctuation of host names, addresses
+        // and file paths. Nothing a shell or an option parser gives meaning
+        // to, and no letter that looks like another or is drawn as a blank.
         let plain = value.len() <= VALUE_LIMIT
             && !value.starts_with('-')
             && value.chars().all(|c| {
-                c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '/' | '[' | ']')
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '/' | '[' | ']')
             });
         if !plain {
             return Err(not_understood(
                 "a value was not a plain name, address or file path",
             ));
         }
-        if !self.said.contains(&value) {
-            return Err(Refusal::NotInYourWords(value));
+        // The command is built from what the person typed, in their spelling.
+        match self.said.spelling(&value) {
+            Some(typed) => Ok(Some(typed.to_string())),
+            None => Err(Refusal::NotInYourWords(kind)),
         }
-        Ok(Some(value))
     }
 
     /// A port: a whole number from 1 to 65535 that the person typed.
@@ -470,15 +572,15 @@ impl Arguments<'_> {
             .ok()
             .filter(|port| *port != 0)
             .ok_or_else(wrong)?;
-        if !self.said.contains(&port.to_string()) {
-            return Err(Refusal::NotInYourWords(port.to_string()));
+        if self.said.spelling(&port.to_string()).is_none() {
+            return Err(Refusal::NotInYourWords("a port"));
         }
         Ok(port)
     }
 
-    /// One of a fixed set of words, by position. The model's reading of the
-    /// sentence, not something the person has to have typed; the command shown
-    /// to them makes the choice visible.
+    /// One of a fixed set of words, by position. This is the model's reading of
+    /// the sentence, not something the person has to have typed, so the
+    /// description shown to them says which was chosen.
     fn choice(&mut self, name: &str, options: &[&str]) -> Result<Option<usize>, Refusal> {
         match self.take(name) {
             None => Ok(None),

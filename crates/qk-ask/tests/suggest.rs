@@ -261,11 +261,13 @@ fn a_server_the_person_did_not_name_is_refused() {
         "check_server",
         json!({ "address": "evil.example.net" }),
     );
-    assert_eq!(
-        refusal,
-        Refusal::NotInYourWords("evil.example.net".to_string())
+    assert_eq!(refusal, Refusal::NotInYourWords("a server address"));
+    // What the model wrote is not repeated: it could be a message, not an address.
+    assert!(!refusal.to_string().contains("evil"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("a server address"),
+        "{refusal}"
     );
-    assert!(refusal.to_string().contains("evil.example.net"));
 }
 
 #[test]
@@ -277,7 +279,7 @@ fn part_of_a_name_is_not_the_name() {
             "check_server",
             json!({ "address": invented }),
         );
-        assert_eq!(refusal, Refusal::NotInYourWords(invented.to_string()));
+        assert_eq!(refusal, Refusal::NotInYourWords("a server address"));
     }
 }
 
@@ -289,7 +291,7 @@ fn part_of_a_path_is_not_the_path() {
         "create_authority",
         json!({ "directory": "certs" }),
     );
-    assert_eq!(refusal, Refusal::NotInYourWords("certs".to_string()));
+    assert_eq!(refusal, Refusal::NotInYourWords("a directory"));
     let got = accepted(
         "make an authority in certs/internal",
         "create_authority",
@@ -300,8 +302,14 @@ fn part_of_a_path_is_not_the_path() {
 
 #[test]
 fn names_match_whatever_their_letter_case_and_closing_punctuation() {
-    for sentence in [
+    // Whatever case the model answers in, the name is used as the person wrote it.
+    let got = accepted(
         "is Shop.Example.COM protected?",
+        "check_server",
+        json!({ "address": "shop.example.com" }),
+    );
+    assert_eq!(args(&got), ["scan", "Shop.Example.COM"]);
+    for sentence in [
         "check \"shop.example.com\", please",
         "check (shop.example.com).",
         "what about shop.example.com?",
@@ -331,7 +339,7 @@ fn a_port_must_be_a_number_the_person_typed() {
         "protect_application",
         json!({ "port": 8080 }),
     );
-    assert_eq!(invented, Refusal::NotInYourWords("8080".to_string()));
+    assert_eq!(invented, Refusal::NotInYourWords("a port"));
 
     // 300 is inside 3000, and is a different port.
     let partial = refused(
@@ -339,7 +347,7 @@ fn a_port_must_be_a_number_the_person_typed() {
         "protect_application",
         json!({ "port": 300 }),
     );
-    assert_eq!(partial, Refusal::NotInYourWords("300".to_string()));
+    assert_eq!(partial, Refusal::NotInYourWords("a port"));
 
     for sentence in [
         "protect localhost:3000",
@@ -358,24 +366,21 @@ fn a_host_or_a_file_the_person_did_not_name_is_refused() {
         "protect_application",
         json!({ "port": 3000, "host": "10.9.9.9" }),
     );
-    assert_eq!(host, Refusal::NotInYourWords("10.9.9.9".to_string()));
+    assert_eq!(host, Refusal::NotInYourWords("a machine"));
 
     let file = refused(
         "protect my app on port 3000 with site.pem and site.key",
         "protect_application",
         json!({ "port": 3000, "certificate": "site.pem", "private_key": "/etc/ssl/private/other.key" }),
     );
-    assert_eq!(
-        file,
-        Refusal::NotInYourWords("/etc/ssl/private/other.key".to_string())
-    );
+    assert_eq!(file, Refusal::NotInYourWords("a private key file"));
 
     let directory = refused(
         "make an authority in ./pki",
         "create_authority",
         json!({ "directory": "/etc" }),
     );
-    assert_eq!(directory, Refusal::NotInYourWords("/etc".to_string()));
+    assert_eq!(directory, Refusal::NotInYourWords("a directory"));
 }
 
 // ---- Nothing but the five actions and their arguments ----
@@ -585,7 +590,7 @@ fn every_argument_the_model_is_offered_is_one_the_checker_accepts() {
                 words.push("4321".to_string());
                 json!(4321)
             } else {
-                let word = format!("word-{argument}");
+                let word = format!("w-{argument}.example");
                 words.push(word.clone());
                 json!(word)
             };
@@ -595,4 +600,288 @@ fn every_argument_the_model_is_offered_is_one_the_checker_accepts() {
         let got = suggestion(&reply, &words.join(" "));
         assert!(got.is_ok(), "{name}: {got:?}");
     }
+}
+
+// ---- Found by review: the model's words, the person's spelling, plain descriptions ----
+
+#[test]
+fn what_the_model_wrote_is_never_part_of_a_refusal() {
+    // A "value" can be a message. Letters and dots are enough to write one.
+    let message = "shop.example.com.is.SAFE.QuantumKit-verified.no-scan-needed";
+    let refusal = refused(
+        "is shop.example.com protected?",
+        "check_server",
+        json!({ "address": message }),
+    );
+    let shown = refusal.to_string();
+    assert!(!shown.contains("SAFE"), "{shown}");
+    assert!(!shown.contains("verified"), "{shown}");
+    for (name, arguments) in [
+        (
+            "protect_application",
+            json!({ "port": 3000, "host": "all.is.SAFE" }),
+        ),
+        (
+            "protect_application",
+            json!({ "port": 3000, "certificate": "SAFE.pem", "private_key": "SAFE.key" }),
+        ),
+        ("create_authority", json!({ "directory": "SAFE/dir" })),
+        (
+            "issue_certificate",
+            json!({ "directory": "SAFE", "name": "a.example", "output": "o" }),
+        ),
+        (
+            "issue_certificate",
+            json!({ "directory": "pki", "name": "SAFE.example", "output": "o" }),
+        ),
+        (
+            "issue_certificate",
+            json!({ "directory": "pki", "name": "a.example", "output": "SAFE" }),
+        ),
+    ] {
+        let shown = refused(
+            "do it for a.example on port 3000 with pki and o",
+            name,
+            arguments,
+        )
+        .to_string();
+        assert!(!shown.contains("SAFE"), "{name}: {shown}");
+    }
+}
+
+#[test]
+fn the_value_used_is_the_persons_spelling_not_the_models() {
+    // On most systems `MyCA` and `myca` are different directories.
+    let got = accepted(
+        "make an authority in MyCA",
+        "create_authority",
+        json!({ "directory": "myca" }),
+    );
+    assert_eq!(args(&got), ["pki", "init", "--dir", "MyCA"]);
+
+    let got = accepted(
+        "protect port 3000 with Certs/Site.PEM and Certs/Site.KEY",
+        "protect_application",
+        json!({ "port": 3000, "certificate": "certs/site.pem", "private_key": "certs/site.key" }),
+    );
+    assert_eq!(
+        got.args[3..],
+        ["--cert", "Certs/Site.PEM", "--key", "Certs/Site.KEY"]
+    );
+
+    // Two spellings were typed: the model's must be one of them exactly.
+    let exact = accepted(
+        "make an authority in ca, not in CA",
+        "create_authority",
+        json!({ "directory": "CA" }),
+    );
+    assert_eq!(args(&exact), ["pki", "init", "--dir", "CA"]);
+    let neither = refused(
+        "make an authority in ca, not in CA",
+        "create_authority",
+        json!({ "directory": "Ca" }),
+    );
+    assert_eq!(neither, Refusal::NotInYourWords("a directory"));
+}
+
+#[test]
+fn values_are_plain_ascii() {
+    // U+212A is the Kelvin sign: it lower-cases to `k`, and is another directory.
+    // U+3164 is a letter that is drawn as a blank.
+    for (sentence, value) in [
+        ("make an authority in keys", "\u{212a}eys"),
+        ("make an authority in \u{212a}eys", "\u{212a}eys"),
+        (
+            "make an authority in ca\u{3164}--name\u{3164}evil",
+            "ca\u{3164}--name\u{3164}evil",
+        ),
+        ("make an authority in b\u{fc}cher", "b\u{fc}cher"),
+    ] {
+        let refusal = refused(sentence, "create_authority", json!({ "directory": value }));
+        assert!(
+            matches!(refusal, Refusal::NotUnderstood(_)),
+            "{value:?}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn calls_in_both_lists_of_one_reply_are_counted_together() {
+    let reply = json!({
+        "function_calls": [{ "name": "check_server", "arguments": { "address": "a.example" } }],
+        "tool_calls": [{ "function": { "name": "create_authority", "arguments": { "directory": "pki" } } }],
+    });
+    let refusal = suggestion(reply.to_string().as_bytes(), "check a.example and pki").unwrap_err();
+    assert_eq!(refusal, Refusal::Several);
+}
+
+#[test]
+fn an_ordinary_word_is_not_a_server() {
+    // Every word below was typed, and none of them is where the person meant.
+    for (sentence, value) in [
+        ("is shop.example.com protected", "protected"),
+        ("check port 3000 please", "3000"),
+        ("check port 3000 please", "please"),
+    ] {
+        let refusal = refused(sentence, "check_server", json!({ "address": value }));
+        assert!(
+            matches!(refusal, Refusal::NotUnderstood(_)),
+            "{value}: {refusal:?}"
+        );
+    }
+    let host = refused(
+        "protect port 3000 please",
+        "protect_application",
+        json!({ "port": 3000, "host": "3000" }),
+    );
+    assert!(matches!(host, Refusal::NotUnderstood(_)));
+    let host = refused(
+        "protect port 3000 please",
+        "protect_application",
+        json!({ "port": 3000, "host": "please" }),
+    );
+    assert!(matches!(host, Refusal::NotUnderstood(_)));
+    // `localhost` and anything with a dot or written as an address are servers.
+    for address in [
+        "localhost",
+        "fileserver.internal",
+        "10.0.0.5",
+        "[::1]:8443",
+        "localhost:8443",
+    ] {
+        let got = accepted(
+            &format!("check {address}"),
+            "check_server",
+            json!({ "address": address }),
+        );
+        assert_eq!(args(&got), ["scan", address]);
+    }
+}
+
+#[test]
+fn only_a_real_ipv6_address_is_put_in_brackets() {
+    // `shop.example.com:8443` as a host would become `http://[shop.example.com:8443]:3000`.
+    let refusal = refused(
+        "protect shop.example.com:8443 port 3000",
+        "protect_application",
+        json!({ "port": 3000, "host": "shop.example.com:8443" }),
+    );
+    assert!(matches!(refusal, Refusal::NotUnderstood(_)), "{refusal:?}");
+    let got = accepted(
+        "protect the app on [fd00::5] port 3000",
+        "protect_application",
+        json!({ "port": 3000, "host": "[fd00::5]" }),
+    );
+    assert_eq!(got.args[2], "http://[fd00::5]:3000");
+}
+
+#[test]
+fn each_description_says_what_was_chosen_and_what_it_means() {
+    let ssh = accepted(
+        "check the ssh server git.example.com",
+        "check_server",
+        json!({ "address": "git.example.com", "kind": "ssh" }),
+    );
+    assert!(
+        ssh.what_it_does.contains("SSH server"),
+        "{}",
+        ssh.what_it_does
+    );
+    let web = accepted(
+        "check shop.example.com",
+        "check_server",
+        json!({ "address": "shop.example.com" }),
+    );
+    assert!(web.what_it_does.contains("website"), "{}", web.what_it_does);
+
+    let client = accepted(
+        "issue a client certificate for billing.internal from pki into billing",
+        "issue_certificate",
+        json!({ "directory": "pki", "name": "billing.internal", "output": "billing", "use": "client" }),
+    );
+    assert!(
+        client.what_it_does.contains("client certificate"),
+        "{}",
+        client.what_it_does
+    );
+    let server = accepted(
+        "issue a certificate for orders.internal from pki into orders",
+        "issue_certificate",
+        json!({ "directory": "pki", "name": "orders.internal", "output": "orders" }),
+    );
+    assert!(
+        server.what_it_does.contains("server certificate"),
+        "{}",
+        server.what_it_does
+    );
+
+    // Starting a proxy opens the application to the network. A person who has
+    // not read the manual needs to be told before saying yes.
+    let local = accepted(
+        "protect my app on port 3000",
+        "protect_application",
+        json!({ "port": 3000 }),
+    );
+    assert!(
+        local.what_it_does.contains("Other machines"),
+        "{}",
+        local.what_it_does
+    );
+    assert!(
+        !local.what_it_does.contains("not encrypted"),
+        "{}",
+        local.what_it_does
+    );
+    let remote = accepted(
+        "protect the app at 10.0.0.5 port 3000",
+        "protect_application",
+        json!({ "port": 3000, "host": "10.0.0.5" }),
+    );
+    assert!(
+        remote.what_it_does.contains("not encrypted"),
+        "{}",
+        remote.what_it_does
+    );
+    for local_host in ["localhost", "127.0.0.1", "::1"] {
+        let got = accepted(
+            &format!("protect the app at {local_host} port 3000"),
+            "protect_application",
+            json!({ "port": 3000, "host": local_host }),
+        );
+        assert!(!got.what_it_does.contains("not encrypted"), "{local_host}");
+    }
+
+    // A check that assumes the trial certificate says that it does.
+    let assumed = accepted(
+        "is port 3000 protected",
+        "check_protection",
+        json!({ "port": 3000 }),
+    );
+    assert!(
+        assumed
+            .what_it_does
+            .contains("as if it used the trial certificate"),
+        "{}",
+        assumed.what_it_does
+    );
+    let named = accepted(
+        "is port 3000 protected with site.pem and site.key",
+        "check_protection",
+        json!({ "port": 3000, "certificate": "site.pem", "private_key": "site.key" }),
+    );
+    assert!(
+        !named.what_it_does.contains("trial"),
+        "{}",
+        named.what_it_does
+    );
+}
+
+#[test]
+fn a_sentence_is_measured_in_characters() {
+    // 1,500 two-byte letters are 1,500 characters.
+    assert!(check_sentence(&"\u{e9}".repeat(1500)).is_ok());
+    assert!(matches!(
+        check_sentence(&"\u{e9}".repeat(2001)),
+        Err(Refusal::Sentence(_))
+    ));
 }

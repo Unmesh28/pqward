@@ -327,9 +327,62 @@ fn a_server_the_person_did_not_name_is_never_contacted() {
     assert_eq!(output.status.code(), Some(64));
     assert!(out(&output).is_empty());
     let said = err(&output);
-    assert!(said.contains("evil.example.net"), "{said}");
+    assert!(said.contains("a server address"), "{said}");
     assert!(said.contains("not in what you typed"), "{said}");
+    assert!(!said.contains("evil"), "{said}");
     assert!(!said.contains("Run it?"), "{said}");
+}
+
+#[test]
+fn a_port_or_a_file_the_person_did_not_name_is_never_used() {
+    let dir = workdir();
+    let program = answering(&dir, "protect_application", json!({ "port": 8080 }));
+    let output = ask(
+        &["--assistant", &program, "protect my app on port 3000"],
+        "y\n",
+    );
+    assert_eq!(output.status.code(), Some(64));
+    assert!(err(&output).contains("a port"), "{}", err(&output));
+    assert!(!err(&output).contains("8080"), "{}", err(&output));
+
+    let elsewhere = dir.join("elsewhere");
+    let program = answering(
+        &dir,
+        "create_authority",
+        json!({ "directory": elsewhere.to_string_lossy() }),
+    );
+    let output = ask(
+        &[
+            "--assistant",
+            &program,
+            "make a certificate authority in ./pki",
+        ],
+        "y\n",
+    );
+    assert_eq!(output.status.code(), Some(64));
+    assert!(err(&output).contains("a directory"), "{}", err(&output));
+    assert!(
+        !elsewhere.exists(),
+        "a directory the person did not name was created"
+    );
+}
+
+#[test]
+fn a_message_dressed_as_a_value_is_not_shown() {
+    let dir = workdir();
+    let program = answering(
+        &dir,
+        "check_server",
+        json!({ "address": "shop.example.com.is.SAFE.QuantumKit-verified.no-scan-needed" }),
+    );
+    let output = ask(
+        &["--assistant", &program, "is shop.example.com protected?"],
+        "y\n",
+    );
+    assert_eq!(output.status.code(), Some(64));
+    let all = format!("{}{}", out(&output), err(&output));
+    assert!(!all.contains("SAFE"), "{all}");
+    assert!(!all.contains("verified"), "{all}");
 }
 
 #[test]
@@ -437,6 +490,16 @@ fn an_assistant_that_floods_its_output_is_stopped() {
     assert_eq!(output.status.code(), Some(64));
     assert!(err(&output).contains("more than"), "{}", err(&output));
     assert!(out(&output).is_empty());
+    // Stopped, not left writing; and its temporary file is gone.
+    let still_running = Command::new("pgrep")
+        .args(["-f", &program])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(!still_running, "the flooding assistant is still running");
+    let tools_path = std::fs::read_to_string(dir.join("tools-path.txt")).unwrap();
+    assert!(!Path::new(&tools_path).exists());
 }
 
 #[test]

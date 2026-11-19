@@ -34,12 +34,14 @@ It never decides whether anything is protected. That answer comes from the comma
 A language model can be wrong, and can be misled. So nothing depends on it being right:
 
 - **Five actions, nothing else.** A suggestion that names any other action, or adds an option the action does not have, is refused.
-- **Only what you typed.** Every server name, address, port and file in the suggestion must be a word in your sentence. If the model suggests `evil.example.net` when you wrote `shop.example.com`, nothing runs and you are told. Part of a word does not count: `example.com` is not `shop.example.com`.
-- **Plain values only.** A value is letters, digits and `. - _ : / [ ]`. Spaces, quotes, `;`, `|`, `$` and a leading hyphen are refused. No shell is involved at any point.
+- **Only what you typed, as you typed it.** Every server name, address, port and file in the suggestion must be a word in your sentence, and the command is built from your spelling of it, not the model's. If the model suggests `evil.example.net` when you wrote `shop.example.com`, nothing runs. Part of a word does not count: `example.com` is not `shop.example.com`, and `certs` is not `certs/site.pem`.
+- **Plain values only.** A value is ASCII letters, digits and `. - _ : / [ ]`. Spaces, quotes, `;`, `|`, `$`, a leading hyphen and letters from other alphabets are refused. No shell is involved at any point.
 - **You see the command and say yes.** The command shown is the command run. Anything other than `y` or `yes` runs nothing. `--yes` skips the question only for `scan` and `doctor`, which change nothing; a command that starts a proxy or writes files always asks.
-- **The model's own words are not shown.** QuantumKit prints its own fixed description of each command. Text the model produces, including anything its program prints as an error, is discarded, so it cannot tell you something is safe.
+- **Nothing the model writes is shown.** QuantumKit prints its own fixed description of each command. When a suggestion is refused, you are told what kind of thing was wrong ("a server address that is not in what you typed"), never the text the model produced, and whatever its program prints as an error is discarded. A model cannot tell you something is safe.
 - **Nothing a server says reaches the model.** The model sees your sentence and the list of five actions. It does not see scan results, files or anything else. This release does not use a model to explain results, because a scanned server could then plant text for the model to repeat.
 - **Limits.** The assistant program gets 30 seconds (`--timeout`, 1 to 300) and 64 KiB of output. Over either, it is stopped and nothing runs.
+
+What the model does still decide is which of your words is the server, the port or the file, and whether you meant a website or an SSH server, a server certificate or a client one. It can get that wrong. The description under the suggested command says which it chose, in words; read it before you answer. With `--yes`, a scan runs without that pause, against whichever word of yours the model picked.
 
 Because of the second rule, write names exactly: "check shop.example.com", not "check my shop's website".
 
@@ -60,17 +62,30 @@ export QUANTUMKIT_ASSISTANT_MODEL=/path/to/model-file
 
 ### With Needle
 
-[Needle 3](https://huggingface.co/Cactus-Compute/needle3) from Cactus Compute is a 35 MB model made for exactly this job, choosing among a handful of actions, and it runs on the machine with no network connection. Model and runner are both under the Apache-2.0 licence. Its runner takes the three options above, so it can be named directly. Following Cactus's documentation:
+**This has not been tried.** Everything in this section is taken from Cactus Compute's published pages as they were on 2026-11-19. QuantumKit's tests use stand-in programs, not Needle, so neither these steps nor how well Needle chooses among the five actions has been checked. If the runner's reply has a form `ask` does not read, `ask` says so and runs nothing.
+
+[Needle 3](https://huggingface.co/Cactus-Compute/needle3) is a small model made for this job, choosing among a handful of actions, and it runs on the machine without a network connection. Its model card lists the model file, `needle3.cact` (35 MB), under the Apache-2.0 licence; the [runner's repository](https://github.com/cactus-compute/cactus) carries the same licence.
+
+Getting the runner and the model, from the [Cactus runtime page](https://huggingface.co/Cactus-Compute/cactus):
 
 ```sh
 pip install -U cactus-compute
 cactus download macos-arm64 --model needle3 --out ./runtime     # or linux-x86_64, linux-arm64, windows-x86_64
+```
+
+That page says each release's `manifest.json` lists a SHA-256 checksum for every file. Compare before you run anything:
+
+```sh
+shasum -a 256 runtime/macos-arm64/cactus      # must equal files["macos-arm64/cactus"].sha256 in the manifest
+```
+
+Cactus's [deployment guide](https://cactuscompute.com/blog/needle-supported-devices) shows the runner being started as `./cactus --model needle3.cact --tools tools.json --prompt "..."`. Those are the options `ask` passes, so the runner should be usable as it is:
+
+```sh
 export QUANTUMKIT_ASSISTANT=$PWD/runtime/macos-arm64/cactus
 export QUANTUMKIT_ASSISTANT_MODEL=$PWD/runtime/macos-arm64/needle3.cact
 quantumkit ask "is shop.example.com protected?"
 ```
-
-**This has not been tried.** The steps above and the runner's options and reply format are taken from Cactus's published documentation as of 2026-11-19 (runner 4.1.4). QuantumKit's tests use stand-in programs, not Needle, so how well Needle chooses among these five actions is not known. If the runner's reply turns out to have a form `ask` does not read, `ask` will say so and run nothing. Cactus publishes SHA-256 checksums for its runner in each release's `manifest.json`; check them.
 
 ### With another model
 
@@ -93,6 +108,8 @@ An empty list means "no command fits", which `ask` reports. If you point the wra
 - It does not cover the inventory commands or the encrypt/sign commands.
 - It does not install a model for you.
 - It stops the assistant program at the time limit, but not other programs that program may have started.
+- If you interrupt `ask` while the assistant is thinking (Ctrl-C), a small temporary file listing the five actions is left in the system's temporary directory, and an assistant that ignores the interrupt keeps running until it finishes.
+- In a script that reads lines in a loop, `ask` takes the next line as its answer. Use it at a prompt.
 - Names with spaces, or described rather than written out, cannot be used through `ask`. Use the command.
 
 | Exit code | Meaning |

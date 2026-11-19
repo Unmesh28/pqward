@@ -325,7 +325,7 @@ The suggestion came from the assistant program you chose. The result comes from 
 Run it? [y/N]
 ```
 
-The model only chooses which command you mean. It never decides whether anything is protected: that comes from the command, which behaves exactly as if you had typed it. QuantumKit checks every suggestion before showing it. It must be one of five actions (`scan`, `proxy`, `doctor`, `pki init`, `pki issue`), and every server, port and file in it must be a word you typed, so a model cannot send a scan or a certificate somewhere you did not name.
+The model only chooses which command you mean. It never decides whether anything is protected: that comes from the command, which behaves exactly as if you had typed it. QuantumKit checks every suggestion before showing it. It must be one of five actions (`scan`, `proxy`, `doctor`, `pki init`, `pki issue`), and every server, port and file in it must be a word you typed, used in your spelling, so a model cannot point a command at anything that is not in your sentence. It can still pick the wrong one of your words, which is why you are shown the command and a plain description of it first.
 
 QuantumKit contains no model, and nothing else in it uses one. `ask` is also the only command that starts another program: the one you name, directly, never through a shell. [docs/assistant.md](docs/assistant.md) has the rules in full and how to point it at a model such as Needle. The helper's checks are tested with stand-in programs; it has not been tried with a real model yet.
 
