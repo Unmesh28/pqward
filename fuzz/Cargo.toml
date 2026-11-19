@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+qk-ask = { path = "../crates/qk-ask" }
 qk-core = { path = "../crates/qk-core" }
 qk-proxy = { path = "../crates/qk-proxy" }
 qk-scan = { path = "../crates/qk-scan" }
@@ -85,6 +86,13 @@ bench = false
 [[bin]]
 name = "inventory_merge"
 path = "fuzz_targets/inventory_merge.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ask_reply"
+path = "fuzz_targets/ask_reply.rs"
 test = false
 doc = false
 bench = false

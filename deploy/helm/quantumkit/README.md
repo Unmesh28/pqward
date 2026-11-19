@@ -5,8 +5,8 @@ Runs the QuantumKit proxy in front of a Service, so its clients get post-quantum
 QuantumKit does not publish a container image. Build `deploy/docker/Dockerfile` from the repository root and push it to your own registry:
 
 ```sh
-docker build -f deploy/docker/Dockerfile -t registry.example/quantumkit:0.4.0 .
-docker push registry.example/quantumkit:0.4.0
+docker build -f deploy/docker/Dockerfile -t registry.example/quantumkit:0.5.0 .
+docker push registry.example/quantumkit:0.5.0
 ```
 
 Then:

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "quantumkit"
-version = "0.4.0"
+version = "0.5.0"
 description = "Post-quantum seal, open, sign and verify (preview: seal and open follow draft-ietf-hpke-pq)"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"

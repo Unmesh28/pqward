@@ -59,7 +59,7 @@ has default 'readOnlyRootFilesystem: true'
 has default 'allowPrivilegeEscalation: false'
 has default '- ALL'
 has default 'automountServiceAccountToken: false'
-has default 'image: "registry.example/quantumkit:0.4.0"'
+has default 'image: "registry.example/quantumkit:0.5.0"'
 # Health is asked of the proxy itself, on loopback inside the container.
 [ "$(grep -c -- '- healthcheck' "$work/default.yaml")" -eq 3 ] \
   || fail "default: startup, readiness and liveness probes must all use quantumkit healthcheck"
