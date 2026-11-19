@@ -2,6 +2,8 @@
 
 QuantumKit tells you whether your servers are protected against a future quantum computer, in plain language, and what to do about the ones that are not. It checks by making real connections and reporting what was actually negotiated, never what a configuration file claims. It uses only standardized algorithms and maintained cryptographic libraries; it does not invent cryptography.
 
+> **Status: pre-release.** QuantumKit is tested against real servers and independent implementations, but it has not had an independent security review. Do not treat it as production-ready until it has. See [SECURITY.md](SECURITY.md) to report a problem.
+
 It has three parts:
 
 - `quantumkit scan` shows whether a web or SSH server is protected, and what to do if it is not. It can also write the result as a cryptographic inventory.
@@ -9,6 +11,8 @@ It has three parts:
 - `quantumkit doctor` checks a proxy setup and proves, with real connections, that it works.
 
 Around those: `quantumkit pki` makes post-quantum certificates for connections between your own systems, `quantumkit cbom merge` combines the scan's inventory with one made from your source code, and a Helm chart runs the proxy in Kubernetes.
+
+If you do not know the commands, `quantumkit ask "is shop.example.com protected?"` can suggest the right one: see [Ask in your own words](#ask-in-your-own-words-optional). That helper is optional and off until you set it up.
 
 It also includes a small library, in preview, for encrypting and signing your own data with post-quantum algorithms: see [Encrypt and sign your own data](#encrypt-and-sign-your-own-data-preview).
 
@@ -286,6 +290,7 @@ docker run -p 8443:8443 -v "$PWD/certs:/certs:ro" quantumkit \
 | `doctor` | 0 if no check failed, 1 if one did |
 | `healthcheck` | 0 healthy, 1 not |
 | `pki init`, `pki issue`, `cbom merge` | 0 done, 64 if the command or a file cannot be used; nothing is written in that case |
+| `ask` | the suggested command's own code if it ran, 0 if you declined, 64 if there was no usable suggestion |
 
 ### Kubernetes
 
@@ -306,6 +311,25 @@ In outbound mode (`--set mode=outbound`) the proxy has to run in the same pod as
 `kubectl create secret tls` prints "failed to parse private key" for an ML-DSA key from `quantumkit pki`. It creates the Secret all the same, and the proxy reads it.
 
 Changing a Secret does not restart the pods, and the proxy reads its certificates when it starts. After renewing a certificate or replacing the client authority, run `kubectl rollout restart deployment/<release>-quantumkit`. With 90-day certificates, put that in the same step as the renewal.
+
+## Ask in your own words (optional)
+
+`ask` hands your sentence to a small language model that you install yourself, shows you the QuantumKit command it suggests, and runs it only after you say yes:
+
+```
+$ quantumkit ask "is shop.example.com protected against quantum computers?"
+Suggested command:
+
+    quantumkit scan shop.example.com
+
+What it does: Makes a few test connections to that server and reports whether it is protected. Changes nothing.
+The suggestion came from the assistant program you chose. The result comes from the command.
+Run it? [y/N]
+```
+
+The model only chooses which command you mean. It never decides whether anything is protected: that comes from the command, which behaves exactly as if you had typed it. QuantumKit checks every suggestion before showing it. It must be one of five actions (`scan`, `proxy`, `doctor`, `pki init`, `pki issue`), and every server, port and file in it must be a word you typed, used in your spelling, so a model cannot point a command at anything that is not in your sentence. It can still pick the wrong one of your words, which is why you are shown the command and a plain description of it first.
+
+QuantumKit contains no model, and nothing else in it uses one. `ask` is also the only command that starts another program: the one you name, directly, never through a shell. [docs/assistant.md](docs/assistant.md) has the rules in full and how to point it at a model such as Needle. The helper's checks are tested with stand-in programs; it has not been tried with a real model yet.
 
 ## Encrypt and sign your own data (preview)
 
@@ -377,6 +401,14 @@ The byte formats are documented in [docs/sdk-format.md](docs/sdk-format.md).
 
 A YES on the first question means the key exchange with that server is protected for current clients. It does not mean the whole system is.
 
+## Privacy
+
+QuantumKit collects nothing. It has no telemetry, no account, no update check and no server of its own. It connects only to the servers you name, and to its own health port on your machine. Reports and logs are written where you tell it to write them and go nowhere else. The optional `ask` helper hands your sentence to a program you chose and installed; QuantumKit itself sends it nowhere.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Licence
 
-Apache-2.0.
+Apache-2.0. There is no warranty: see sections 7 and 8 of the [licence](LICENSE). Third-party components are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

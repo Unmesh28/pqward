@@ -4,7 +4,7 @@ members = ["crates/*", "bindings/*"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -26,11 +26,12 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "client-legacy", "http1", "http2"] }
 idna = "1"
 jsonschema = { version = "0.61", default-features = false }
-qk-core = { path = "crates/qk-core", version = "0.4.0" }
-qk-proxy = { path = "crates/qk-proxy", version = "0.4.0" }
-qk-seal = { path = "crates/qk-seal", version = "0.4.0" }
-qk-scan = { path = "crates/qk-scan", version = "0.4.0" }
-qk-testpeer = { path = "crates/qk-testpeer", version = "0.4.0" }
+qk-ask = { path = "crates/qk-ask", version = "0.5.0" }
+qk-core = { path = "crates/qk-core", version = "0.5.0" }
+qk-proxy = { path = "crates/qk-proxy", version = "0.5.0" }
+qk-seal = { path = "crates/qk-seal", version = "0.5.0" }
+qk-scan = { path = "crates/qk-scan", version = "0.5.0" }
+qk-testpeer = { path = "crates/qk-testpeer", version = "0.5.0" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

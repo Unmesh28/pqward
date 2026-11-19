@@ -226,7 +226,33 @@ Durations are rough planning guesses for one or two engineers, not commitments.
 | v0.2 | Outbound "sidecar" mode (app speaks plain HTTP to localhost, QuantumKit makes the hybrid connection out); WebSocket pass-through; CycloneDX CBOM export; SSH endpoint scan; Homebrew tap | |
 | v0.3 | `seal`/`open` on HPKE with a hybrid KEM, `sign`/`verify` with ML-DSA-65; Node (`napi-rs`) and Python (`PyO3`) bindings; published wire format and cross-language test vectors | |
 | v0.4 | ML-DSA mutual TLS between QuantumKit instances on a private PKI; Helm chart; source-code inventory, probably by integrating CBOMkit | |
+| v0.5 | `ask`: an optional helper that turns a plain sentence into one of QuantumKit's own commands, for people who do not know the commands. See 6.1 | |
 | Before any "production-ready" claim | Independent security review of the proxy and the envelope | |
+
+### 6.1 The helper (`ask`), added 2026-11-19 at the owner's request
+
+**What the owner asked for.** "We will add it as a helper if a user wants it… being the front door for people who don't know the commands. That is where we'll use it, not for deciding whether it is safe or not." The owner named small on-device models such as Needle (Cactus Compute) as the kind of model meant.
+
+**What it is.** `quantumkit ask "check whether shop.example.com is protected"` hands the sentence to a small language model that the user has chosen to install, receives the name of one action and its arguments, shows the exact command that corresponds to it, and runs it only after the person says yes. Every verdict still comes from the command, which works exactly as if it had been typed.
+
+**Approaches considered.**
+
+- *Link a model runtime into the binary.* Rejected: it would put a prebuilt third-party engine and tens of megabytes of weights inside a security tool that is meant to stay small, static and auditable, and would make the helper impossible to leave out.
+- *Call a cloud model.* Rejected as the default: server names would leave the company.
+- *Run a separate assistant program that the user installs (chosen).* QuantumKit starts the program the user names, gives it the sentence and the list of actions, and reads back one action. The model runs in its own process and sees nothing but the sentence. QuantumKit without an assistant is unchanged. The flags it passes (`--model`, `--tools`, `--prompt`) are the ones the Cactus runner for Needle documents, so that runner can be named directly; any other model needs a small wrapper that accepts the same flags.
+
+**Rules, all enforced by QuantumKit and none by the model.**
+
+- The model chooses among at most five fixed actions and fills in their arguments. It cannot name a command, a flag or a file that is not in that list. (Five is also what Needle handles without retrieval.)
+- Every address, name, number and path in the suggestion must appear in what the person typed. A suggestion that mentions anything else is refused. A model cannot invent a target.
+- The suggestion is turned into an ordinary command line and parsed by the same parser as a typed command.
+- The person is shown the exact command and a fixed description of what it does, and must answer yes. `--yes` skips the question only for actions that change nothing (scan, doctor).
+- No text written by the model is shown as if QuantumKit had said it, and no output of a scan is given to the model. This release does not use a model to explain results: that would let a scanned server put words in the model's mouth.
+- The assistant program is given a time limit and a limit on its output, and is never run through a shell.
+
+**Not in this release.** Explaining reports; conversation; more than one command per request; inventory and SDK commands; a bundled model or an installer for one.
+
+**Left to verify.** The behaviour of a real model against these five actions. Until someone has run Needle against them, the documentation says the assistant interface follows Cactus's published documentation and has not been tried with the real runner.
 
 The spike comes first because its two questions (can we observe the negotiated group reliably, and can we ship one static binary on both architectures with a C-based crypto backend) would change the stack if the answer to either is no.
 
