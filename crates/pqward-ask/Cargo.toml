@@ -1,0 +1,12 @@
+[package]
+name = "pqward-ask"
+description = "Turns a language model's suggestion into a checked pqward command, or refuses it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "quantumkit-node"
-description = "Node.js bindings for QuantumKit's seal, open, sign and verify (preview)"
+name = "pqward-node"
+description = "Node.js bindings for pqward's seal, open, sign and verify (preview)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,7 +16,7 @@ doctest = false
 [dependencies]
 napi = { version = "3", default-features = false, features = ["napi6"] }
 napi-derive = "3"
-qk-seal.workspace = true
+pqward-seal.workspace = true
 
 [build-dependencies]
 napi-build = "2"

@@ -1,12 +1,12 @@
 {
-  "name": "quantumkit",
+  "name": "pqward",
   "version": "0.5.0",
   "description": "Post-quantum seal, open, sign and verify (preview: seal and open follow draft-ietf-hpke-pq)",
   "license": "Apache-2.0",
   "private": true,
   "main": "index.js",
   "types": "index.d.ts",
-  "files": ["index.js", "index.d.ts", "quantumkit.node"],
+  "files": ["index.js", "index.d.ts", "pqward.node"],
   "engines": { "node": ">=18" },
   "scripts": {
     "build": "./build.sh",

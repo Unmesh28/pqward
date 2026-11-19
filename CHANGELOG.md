@@ -4,12 +4,12 @@ Every release so far is a pre-release: the software has not had an independent s
 
 ## 0.5.0
 
-- `ask`: an optional helper that turns a plain sentence into one of QuantumKit's own commands, using a language model the user installs separately. The model only suggests; every suggestion is checked, shown and confirmed before it runs. Not yet tried with a real model.
+- `ask`: an optional helper that turns a plain sentence into one of pqward's own commands, using a language model the user installs separately. The model only suggests; every suggestion is checked, shown and confirmed before it runs. Not yet tried with a real model.
 
 ## 0.4.0
 
 - `pki init` and `pki issue`: a private certificate authority with post-quantum (ML-DSA-65) certificates.
-- Client certificates on both sides of the proxy, so two QuantumKit instances can prove who they are to each other.
+- Client certificates on both sides of the proxy, so two pqward instances can prove who they are to each other.
 - A Helm chart for Kubernetes.
 - `cbom merge`: combine the scan's inventory with one made from source code.
 

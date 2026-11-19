@@ -1,0 +1,22 @@
+[package]
+name = "pqward-scan"
+description = "TLS probing and grading for pqward"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+idna.workspace = true
+pqward-core.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+pqward-testpeer.workspace = true
+
+[lints]
+workspace = true

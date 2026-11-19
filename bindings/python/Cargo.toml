@@ -1,6 +1,6 @@
 [package]
-name = "quantumkit-python"
-description = "Python bindings for QuantumKit's seal, open, sign and verify (preview)"
+name = "pqward-python"
+description = "Python bindings for pqward's seal, open, sign and verify (preview)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ publish = false
 
 [lib]
 # The module Python imports.
-name = "quantumkit"
+name = "pqward"
 crate-type = ["cdylib"]
 # The library only links inside Python, so there is no test binary to build.
 # Its tests are in tests/ and run under Python.
@@ -18,7 +18,7 @@ doctest = false
 [dependencies]
 # abi3: one build works on every Python from 3.9 on.
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
-qk-seal.workspace = true
+pqward-seal.workspace = true
 
 [build-dependencies]
 pyo3-build-config = "0.30"

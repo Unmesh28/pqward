@@ -1,6 +1,6 @@
 # Independently implemented TLS servers for the interop tests.
 # Every port is bound to loopback only. Images are pinned by digest.
-name: quantumkit-interop
+name: pqward-interop
 
 services:
   caddy:
@@ -52,10 +52,10 @@ services:
     volumes:
       - ./certs:/certs:ro
 
-  # The packaged QuantumKit image in front of the Go peer, once per policy.
+  # The packaged pqward image in front of the Go peer, once per policy.
   # UPSTREAM_PIN is the Go peer's public-key pin, computed by run.sh with OpenSSL.
   proxy:
-    build: &quantumkit
+    build: &pqward
       context: ../..
       dockerfile: deploy/docker/Dockerfile
     command:
@@ -69,7 +69,7 @@ services:
     depends_on: [go]
 
   proxy-require:
-    build: *quantumkit
+    build: *pqward
     command:
       - proxy
       - --dev-cert
@@ -94,7 +94,7 @@ services:
   # Outbound mode, used the way a sidecar is: the application shares the proxy's
   # network namespace and reaches it on loopback in plain HTTP.
   proxy-outbound:
-    build: *quantumkit
+    build: *pqward
     command:
       - proxy
       - --outbound
@@ -110,11 +110,11 @@ services:
     network_mode: "service:proxy-outbound"
     depends_on: [proxy-outbound]
 
-  # Certificates on both sides, all from `quantumkit pki` (run.sh makes them):
+  # Certificates on both sides, all from `pqward pki` (run.sh makes them):
   # an inbound proxy that serves only clients holding one, and an outbound proxy
   # that presents one to it.
   proxy-mtls:
-    build: *quantumkit
+    build: *pqward
     command:
       - proxy
       - --policy=require
@@ -131,7 +131,7 @@ services:
     depends_on: [go]
 
   proxy-mtls-outbound:
-    build: *quantumkit
+    build: *pqward
     command:
       - proxy
       - --outbound

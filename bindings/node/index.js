@@ -1,15 +1,15 @@
 'use strict';
 
-// QuantumKit for Node.js: seal, open, sign and verify with post-quantum algorithms.
+// pqward for Node.js: seal, open, sign and verify with post-quantum algorithms.
 //
 // PREVIEW. seal and open use HPKE (RFC 9180) with the hybrid key encapsulation
 // from draft-ietf-hpke-pq, which is not yet a final standard. sign and verify use
 // ML-DSA-65, which is.
 //
 // All the work is done by the native module built from the same Rust code as the
-// quantumkit command. This file only checks argument types.
+// pqward command. This file only checks argument types.
 
-const native = require('./quantumkit.node');
+const native = require('./pqward.node');
 
 /** Accept a Buffer or any Uint8Array; refuse everything else by name. */
 function bytes(value, name) {

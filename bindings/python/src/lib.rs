@@ -1,4 +1,4 @@
-//! Python bindings. Every function forwards to `qk-seal`; nothing cryptographic
+//! Python bindings. Every function forwards to `pqward-seal`; nothing cryptographic
 //! happens here.
 //!
 //! Not published to PyPI. Build with `build.sh`; `pyproject.toml` is there for
@@ -8,13 +8,13 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-fn failed(error: qk_seal::Error) -> PyErr {
+fn failed(error: pqward_seal::Error) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
 type Pair<'py> = (Bound<'py, PyBytes>, Bound<'py, PyBytes>);
 
-fn pair(py: Python<'_>, keys: qk_seal::KeyPair) -> Pair<'_> {
+fn pair(py: Python<'_>, keys: pqward_seal::KeyPair) -> Pair<'_> {
     (
         PyBytes::new(py, &keys.public),
         PyBytes::new(py, &keys.private),
@@ -24,7 +24,7 @@ fn pair(py: Python<'_>, keys: qk_seal::KeyPair) -> Pair<'_> {
 /// Make a key pair for seal and open. Returns (public_key, private_key).
 #[pyfunction]
 fn generate_seal_key(py: Python<'_>) -> PyResult<Pair<'_>> {
-    qk_seal::generate_seal_key()
+    pqward_seal::generate_seal_key()
         .map(|keys| pair(py, keys))
         .map_err(failed)
 }
@@ -40,7 +40,7 @@ fn seal<'py>(
     plaintext: &[u8],
     context: Option<&[u8]>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    qk_seal::seal(public_key, plaintext, context.unwrap_or_default())
+    pqward_seal::seal(public_key, plaintext, context.unwrap_or_default())
         .map(|envelope| PyBytes::new(py, &envelope))
         .map_err(failed)
 }
@@ -55,7 +55,7 @@ fn open<'py>(
     envelope: &[u8],
     context: Option<&[u8]>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    qk_seal::open(private_key, envelope, context.unwrap_or_default())
+    pqward_seal::open(private_key, envelope, context.unwrap_or_default())
         .map(|plaintext| PyBytes::new(py, &plaintext))
         .map_err(failed)
 }
@@ -63,7 +63,7 @@ fn open<'py>(
 /// Make a key pair for sign and verify. Returns (public_key, private_key).
 #[pyfunction]
 fn generate_sign_key(py: Python<'_>) -> PyResult<Pair<'_>> {
-    qk_seal::generate_sign_key()
+    pqward_seal::generate_sign_key()
         .map(|keys| pair(py, keys))
         .map_err(failed)
 }
@@ -71,7 +71,7 @@ fn generate_sign_key(py: Python<'_>) -> PyResult<Pair<'_>> {
 /// Sign message with ML-DSA-65. Returns the signature.
 #[pyfunction]
 fn sign<'py>(py: Python<'py>, private_key: &[u8], message: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-    qk_seal::sign(private_key, message)
+    pqward_seal::sign(private_key, message)
         .map(|signature| PyBytes::new(py, &signature))
         .map_err(failed)
 }
@@ -80,9 +80,9 @@ fn sign<'py>(py: Python<'py>, private_key: &[u8], message: &[u8]) -> PyResult<Bo
 /// Raises ValueError only when the key or signature is not usable at all.
 #[pyfunction]
 fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> PyResult<bool> {
-    match qk_seal::verify(public_key, message, signature) {
+    match pqward_seal::verify(public_key, message, signature) {
         Ok(()) => Ok(true),
-        Err(qk_seal::Error::VerifyFailed) => Ok(false),
+        Err(pqward_seal::Error::VerifyFailed) => Ok(false),
         Err(other) => Err(failed(other)),
     }
 }
@@ -93,7 +93,7 @@ fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> PyResult<bool>
 /// from draft-ietf-hpke-pq, which is not yet a final standard. sign and verify
 /// use ML-DSA-65, which is.
 #[pymodule]
-fn quantumkit(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn pqward(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(generate_seal_key, module)?)?;
     module.add_function(wrap_pyfunction!(seal, module)?)?;
     module.add_function(wrap_pyfunction!(open, module)?)?;

@@ -4,7 +4,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bindings", "python"))
-import quantumkit  # noqa: E402
+import pqward  # noqa: E402
 
 
 def read(path):
@@ -21,13 +21,13 @@ command, key, *rest = sys.argv[1:]
 context = rest[2].encode() if len(rest) > 2 else b""
 try:
     if command == "seal":
-        write(rest[1], quantumkit.seal(read(key), read(rest[0]), context))
+        write(rest[1], pqward.seal(read(key), read(rest[0]), context))
     elif command == "open":
-        write(rest[1], quantumkit.open(read(key), read(rest[0]), context))
+        write(rest[1], pqward.open(read(key), read(rest[0]), context))
     elif command == "sign":
-        write(rest[1], quantumkit.sign(read(key), read(rest[0])))
+        write(rest[1], pqward.sign(read(key), read(rest[0])))
     elif command == "verify":
-        sys.exit(0 if quantumkit.verify(read(key), read(rest[0]), read(rest[1])) else 1)
+        sys.exit(0 if pqward.verify(read(key), read(rest[0]), read(rest[1])) else 1)
     else:
         sys.exit(64)
 except ValueError as error:

@@ -3,10 +3,10 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../.."
-(cd "$root" && cargo build --release --locked -p quantumkit-node)
-for built in "$root/target/release/libquantumkit_node.dylib" "$root/target/release/libquantumkit_node.so"; do
+(cd "$root" && cargo build --release --locked -p pqward-node)
+for built in "$root/target/release/libpqward_node.dylib" "$root/target/release/libpqward_node.so"; do
   if [ -f "$built" ]; then
-    cp "$built" "$here/quantumkit.node"
+    cp "$built" "$here/pqward.node"
     exit 0
   fi
 done

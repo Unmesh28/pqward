@@ -9,7 +9,7 @@ labels: bug
 **What you ran**
 
 ```
-quantumkit ...
+pqward ...
 ```
 
 **What you expected**
@@ -20,5 +20,5 @@ Paste the output. For a scan result you think is wrong, add the output with `--j
 
 **Version and system**
 
-- `quantumkit --version`:
+- `pqward --version`:
 - Operating system and how you installed it:
