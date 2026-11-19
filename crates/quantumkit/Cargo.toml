@@ -1,6 +1,9 @@
 [package]
 name = "quantumkit"
 description = "See, fix and prove post-quantum protection for your systems"
+readme = "../../README.md"
+keywords = ["post-quantum", "pqc", "tls", "ml-kem", "security"]
+categories = ["command-line-utilities", "cryptography", "network-programming"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -2,6 +2,8 @@
 
 QuantumKit tells you whether your servers are protected against a future quantum computer, in plain language, and what to do about the ones that are not. It checks by making real connections and reporting what was actually negotiated, never what a configuration file claims. It uses only standardized algorithms and maintained cryptographic libraries; it does not invent cryptography.
 
+> **Status: pre-release.** QuantumKit is tested against real servers and independent implementations, but it has not had an independent security review. Do not treat it as production-ready until it has. See [SECURITY.md](SECURITY.md) to report a problem.
+
 It has three parts:
 
 - `quantumkit scan` shows whether a web or SSH server is protected, and what to do if it is not. It can also write the result as a cryptographic inventory.
@@ -399,6 +401,14 @@ The byte formats are documented in [docs/sdk-format.md](docs/sdk-format.md).
 
 A YES on the first question means the key exchange with that server is protected for current clients. It does not mean the whole system is.
 
+## Privacy
+
+QuantumKit collects nothing. It has no telemetry, no account, no update check and no server of its own. It connects only to the servers you name, and to its own health port on your machine. Reports and logs are written where you tell it to write them and go nowhere else. The optional `ask` helper hands your sentence to a program you chose and installed; QuantumKit itself sends it nowhere.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Licence
 
-Apache-2.0.
+Apache-2.0. There is no warranty: see sections 7 and 8 of the [licence](LICENSE). Third-party components are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
