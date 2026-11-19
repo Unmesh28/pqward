@@ -4,6 +4,7 @@ description = "In-process TLS peers with controllable behaviour, for pqward test
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 
 [dependencies]

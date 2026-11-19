@@ -4,6 +4,7 @@ description = "Node.js bindings for pqward's seal, open, sign and verify (previe
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]

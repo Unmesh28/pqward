@@ -34,6 +34,7 @@ It also includes a small library, in preview, for encrypting and signing your ow
 You need a Rust toolchain, a C compiler and CMake.
 
 ```sh
+git clone https://github.com/Unmesh28/pqward && cd pqward
 cargo install --locked --path crates/pqward
 ```
 

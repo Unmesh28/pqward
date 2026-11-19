@@ -7,6 +7,9 @@ description: >-
 type: application
 version: 0.5.0
 appVersion: "0.5.0"
+home: https://github.com/Unmesh28/pqward
+sources:
+  - https://github.com/Unmesh28/pqward
 keywords:
   - post-quantum
   - tls

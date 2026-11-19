@@ -4,6 +4,7 @@ description = "Report and classification types shared by pqward components"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde.workspace = true
