@@ -433,7 +433,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT
 
 ## Built on
 
-pqward does not implement cryptography. It puts existing, maintained open-source work together, chiefly [rustls](https://github.com/rustls/rustls) and [AWS-LC](https://github.com/aws/aws-lc) through [aws-lc-rs](https://github.com/aws/aws-lc-rs) for TLS and the post-quantum algorithms, [Tokio](https://tokio.rs) and [hyper](https://hyper.rs) for networking, [rcgen](https://github.com/rustls/rcgen) for certificates, and [hpke-rs](https://github.com/cryspen/hpke-rs) with [libcrux](https://github.com/cryspen/libcrux) for the sealing preview. Every component, with its licence and copyright notice, is listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+pqward does not implement cryptography. It puts existing, maintained open-source work together, chiefly [rustls](https://github.com/rustls/rustls) and [AWS-LC](https://github.com/aws/aws-lc) through [aws-lc-rs](https://github.com/aws/aws-lc-rs) for TLS and the post-quantum algorithms, [Tokio](https://tokio.rs) and [hyper](https://hyper.rs) for networking, [rcgen](https://github.com/rustls/rcgen) for certificates, and [hpke-rs](https://github.com/cryspen/hpke-rs) with [libcrux](https://github.com/cryspen/libcrux) for the sealing preview. The Rust components and their licences are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). The original notices for AWS-LC, the Rust standard library and musl are in [licenses](licenses).
 
 ## Licence
 

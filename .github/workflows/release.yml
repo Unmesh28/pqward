@@ -66,7 +66,7 @@ jobs:
       - name: Package, checksum and sign
         run: |
           archive="pqward-linux-${{ matrix.arch }}.tar.gz"
-          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-LICENSES.md THIRD-PARTY-NOTICES.md
+          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-LICENSES.md THIRD-PARTY-NOTICES.md licenses
           sha256sum "$archive" > "$archive.sha256"
           cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
       - run: gh release upload "$TAG" pqward-*.tar.gz pqward-*.sha256 pqward-*.sigstore.json
@@ -90,7 +90,7 @@ jobs:
       - name: Package, checksum and sign
         run: |
           archive="pqward-macos-arm64.tar.gz"
-          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-LICENSES.md THIRD-PARTY-NOTICES.md
+          tar -czf "$archive" pqward README.md LICENSE THIRD-PARTY-LICENSES.md THIRD-PARTY-NOTICES.md licenses
           shasum -a 256 "$archive" > "$archive.sha256"
           cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
       - run: gh release upload "$TAG" pqward-*.tar.gz pqward-*.sha256 pqward-*.sigstore.json
