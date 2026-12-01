@@ -229,9 +229,9 @@ Durations are rough planning guesses for one or two engineers, not commitments.
 | v0.5 | `ask`: an optional helper that turns a plain sentence into one of pqward's own commands, for people who do not know the commands. See 6.1 | |
 | Before any "production-ready" claim | Independent security review of the proxy and the envelope | |
 
-### 6.1 The helper (`ask`), added 2026-11-19 at the owner's request
+### 6.1 The helper (`ask`), added 2026-11-19
 
-**What the owner asked for.** "We will add it as a helper if a user wants it… being the front door for people who don't know the commands. That is where we'll use it, not for deciding whether it is safe or not." The owner named small on-device models such as Needle (Cactus Compute) as the kind of model meant.
+**Goal.** An optional way in for people who do not know the commands, using a small language model that they install themselves. The model never decides whether anything is safe.
 
 **What it is.** `pqward ask "check whether shop.example.com is protected"` hands the sentence to a small language model that the user has chosen to install, receives the name of one action and its arguments, shows the exact command that corresponds to it, and runs it only after the person says yes. Every verdict still comes from the command, which works exactly as if it had been typed.
 
